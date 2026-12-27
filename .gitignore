@@ -5,3 +5,6 @@ dist/
 server/api/config.php
 *.blend1
 __pycache__/
+
+# Upload zips made from dist/
+*.zip
