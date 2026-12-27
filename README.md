@@ -263,9 +263,9 @@ left to leave room for the truck.
   couple and then wind up, and the brake, reversing and marker lamps light
   up. Parked trailers in the yard use the same model in their own colours.
   The cab is hollow with real window openings, so from the seat you look out
-  past the actual pillars and dashboard. The models (about 620 KB) only
-  download the first time someone picks First Person; until they arrive, or
-  if they can't, the old box-built rig is drawn instead.
+  past the actual pillars and dashboard. The models only download the first
+  time a 3D view needs them (the rig's about 620 KB, the yard props 360 KB);
+  until they arrive, or if they can't, simple shapes are drawn instead.
 - **The dashboard:** the instrument cluster in front of the driver works.
   The speedometer and gear readout follow the truck, the rev counter rises
   as you pull away, and the two air-pressure needles drop a little each time
@@ -275,13 +275,28 @@ left to leave room for the truck.
   truck drives. The dials are drawn by `src/render3d/cluster.ts` onto the
   model's `dash_screen` face (UV-mapped, left to right as the driver sees it).
 - **The yard in 3D:** the floor is the 2D game's own top-down drawing used
-  as a texture, so bay lines, numbers and hatching match the overhead view
-  exactly. Buildings, dock doors (with number boards and traffic lights),
-  buffers, cones, bollards, the fence and the neighbouring units are simple
-  boxes, cylinders and cones.
-- **Night:** headlights, reversing lights, the trailer's amber side markers
-  and the dock lamps light the scene. **Rain:** fog closes in at the level's
-  `visibility`.
+  as a texture, so bay lines, numbers, hatching, the concrete dock aprons and
+  the tyre marks match the overhead view exactly. Each dock has a shelter
+  with its sectional door, leveller, red/green signal (green on the bay
+  you're after), dock lamp and number board, and laminated rubber buffers;
+  the warehouses are clad in ribbed steel with downpipes and personnel doors.
+  Round the outside: a palisade fence with a gate, gatehouse, barrier and
+  signs, the access road, a staff car park, lamp posts, a corner of skips,
+  bins, pallets and roll cages, neighbouring units, trees, and a sky with
+  clouds and hills. The props are Blender models (`art/build_yard.py`);
+  cones, bollards and kerbs are still simple shapes.
+- **Nothing new to hit:** all the scenery is outside the yard's boundary
+  kerbs (lamp posts also stand on kerbed islands, which you'd hit anyway),
+  so the physics, scores and replays are exactly as before.
+- **Shadows:** the sun casts real shadows (a shadow map round the rig, also
+  in the mirrors); faint ones in rain, none at night.
+- **Night:** headlights, reversing lights, the trailer's amber side markers,
+  the dock floodlights and the lamp posts light the scene in pools.
+  **Rain:** fog closes in at the level's `visibility`.
+- **Keeping it quick on phones:** everything in the yard that doesn't move
+  is merged, once per level, into one mesh per colour, and each vehicle's
+  fixed parts into one mesh per material (only the wheels and landing legs
+  are separate), so a whole view is drawn in about 140 calls.
 - **How:** a small WebGL 2 renderer written for the game (`gl.ts`, about
   300 lines, no libraries). The physics, scoring and replays are exactly the
   same in both views. Replays always play back overhead.
@@ -300,6 +315,7 @@ exactly where the physics thinks the truck is.
 | `art/build_rigid.py` | The rigid: the tractor's cab and interior, moved forward onto a 5.0 m chassis, with a box body |
 | `art/build_fridge.py` | The fridge trailer: the curtainsider with box sides and a fridge unit |
 | `art/build_lowloader.py` | The low loader and the digger on it (it reuses the trailer's bogie, wheels and lamps) |
+| `art/build_yard.py` | The yard's props, all in `yard.glb`: dock shelter (built for a 3.8 m bay and stretched to each bay), buffer, lamp post, palisade panel and post, gatehouse, barrier, pallets, roll cage, skip, bin, car, two kinds of tree, signs, personnel door. Objects are named `<prop>__<part>`; where each goes is worked out in `src/render3d/yard-dressing.ts` |
 | `art/ym_blender.py` | Helpers all the scripts share |
 | `art/*.blend` | The models, to open and look round in Blender |
 | `src/assets/models/*.glb` | What the game loads (bundled with a hashed name, so browsers pick up changes) |
@@ -573,8 +589,10 @@ src/physics/          artic kinematics, oriented boxes, SAT collision
 src/render3d/         first- and third-person 3D views and the showcase:
                       WebGL core (gl.ts), matrices, the yard/rig/mirrors
                       scene and cameras (first-person.ts), .glb
-                      reader (gltf.ts), the rig models (vehicle-models.ts)
-src/assets/models/    tractor, rigid, trailer, fridge and lowloader .glb files (exported from art/)
+                      reader (gltf.ts), the rig models (vehicle-models.ts),
+                      the yard props (yard-models.ts) and where they go
+                      (yard-dressing.ts), static mesh merging (mesh-builder.ts)
+src/assets/models/    tractor, rigid, trailer, fridge, lowloader and yard .glb files (exported from art/)
 art/                  Blender build scripts, .blend files and previews
 src/render/cab-overlay.ts  first-person mirror frames and steering wheel
 src/render/           camera, yard/vehicle art, HUD, debug overlay,

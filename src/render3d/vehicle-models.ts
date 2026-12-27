@@ -14,7 +14,7 @@ import tractorUrl from '../assets/models/tractor.glb?url';
 import trailerUrl from '../assets/models/trailer.glb?url';
 import type { GL, Mesh, RGBA } from './gl.ts';
 import { parseGlb } from './gltf.ts';
-import { multiply, type Mat4 } from './mat4.ts';
+import { identity, multiply, type Mat4 } from './mat4.ts';
 
 interface Part {
   name: string;
@@ -59,7 +59,7 @@ type ModelName = keyof typeof URLS;
  * host that won't serve .glb files has them inlined as data: URLs, which are
  * decoded here rather than fetched.
  */
-async function fetchModel(url: string): Promise<ArrayBuffer> {
+export async function fetchModel(url: string): Promise<ArrayBuffer> {
   if (url.startsWith('data:')) {
     const bin = atob(url.slice(url.indexOf(',') + 1));
     const out = new Uint8Array(bin.length);
@@ -122,14 +122,59 @@ export class VehicleModels {
     this.pick();
   }
 
+  /**
+   * GPU meshes for a model. Parts that move (wheels, landing legs) stay
+   * separate; everything else is merged, one mesh per material, so a vehicle
+   * draws in a few dozen calls rather than a hundred.
+   */
   private upload(buf: ArrayBuffer): Part[] {
-    return parseGlb(buf).map((n) => ({
+    const nodes = parseGlb(buf);
+    const travelOf = (n: (typeof nodes)[number]) => (typeof n.extras.travel === 'number' ? n.extras.travel : 0);
+    const moves = (n: (typeof nodes)[number]) => n.name.startsWith('wheel_') || travelOf(n) !== 0;
+    const parts: Part[] = nodes.filter(moves).map((n) => ({
       name: n.name,
       matrix: n.matrix,
       origin: n.origin,
-      travel: typeof n.extras.travel === 'number' ? n.extras.travel : 0,
+      travel: travelOf(n),
       prims: n.prims.map((p) => ({ mesh: this.g.meshFromArrays(p.pos, p.normal, p.uv, p.index), material: p.material, colour: p.colour })),
     }));
+    type Acc = { colour: RGBA; pos: number[]; normal: number[]; uv: number[]; index: number[] };
+    const byMaterial = new Map<string, Acc>();
+    for (const n of nodes) {
+      if (moves(n)) continue;
+      const M = n.matrix;
+      for (const p of n.prims) {
+        let acc = byMaterial.get(p.material);
+        if (!acc) byMaterial.set(p.material, (acc = { colour: p.colour, pos: [], normal: [], uv: [], index: [] }));
+        const base = acc.pos.length / 3;
+        const count = p.pos.length / 3;
+        for (let i = 0; i < count; i++) {
+          const x = p.pos[i * 3];
+          const y = p.pos[i * 3 + 1];
+          const z = p.pos[i * 3 + 2];
+          acc.pos.push(M[0] * x + M[4] * y + M[8] * z + M[12], M[1] * x + M[5] * y + M[9] * z + M[13], M[2] * x + M[6] * y + M[10] * z + M[14]);
+          const a = p.normal[i * 3];
+          const b = p.normal[i * 3 + 1];
+          const c = p.normal[i * 3 + 2];
+          const nx = M[0] * a + M[4] * b + M[8] * c;
+          const ny = M[1] * a + M[5] * b + M[9] * c;
+          const nz = M[2] * a + M[6] * b + M[10] * c;
+          const l = Math.hypot(nx, ny, nz) || 1;
+          acc.normal.push(nx / l, ny / l, nz / l);
+          acc.uv.push(p.uv[i * 2] ?? 0, p.uv[i * 2 + 1] ?? 0);
+        }
+        if (p.index) for (let i = 0; i < p.index.length; i++) acc.index.push(base + p.index[i]);
+        else for (let i = 0; i < count; i++) acc.index.push(base + i);
+      }
+    }
+    const prims: Part['prims'] = [];
+    for (const [material, acc] of byMaterial) {
+      const verts = acc.pos.length / 3;
+      const index = verts > 65535 ? new Uint32Array(acc.index) : new Uint16Array(acc.index);
+      prims.push({ mesh: this.g.meshFromArrays(new Float32Array(acc.pos), new Float32Array(acc.normal), new Float32Array(acc.uv), index), material, colour: acc.colour });
+    }
+    parts.push({ name: 'body', matrix: identity(), origin: [0, 0, 0], travel: 0, prims });
+    return parts;
   }
 
   /** Tractor in its frame T (origin at the rear axle). */

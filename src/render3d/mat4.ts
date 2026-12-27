@@ -39,6 +39,19 @@ export function perspective(fovY: number, aspect: number, near: number, far: num
   return m;
 }
 
+/** Orthographic projection (the sun's view for shadows). */
+export function ortho(l: number, r: number, b: number, t: number, n: number, f: number): Mat4 {
+  const m = new Float32Array(16);
+  m[0] = 2 / (r - l);
+  m[5] = 2 / (t - b);
+  m[10] = -2 / (f - n);
+  m[12] = -(r + l) / (r - l);
+  m[13] = -(t + b) / (t - b);
+  m[14] = -(f + n) / (f - n);
+  m[15] = 1;
+  return m;
+}
+
 export function lookAt(eye: number[], target: number[], up: number[] = [0, 1, 0]): Mat4 {
   let zx = eye[0] - target[0];
   let zy = eye[1] - target[1];

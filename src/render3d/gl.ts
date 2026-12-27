@@ -1,18 +1,22 @@
 /**
  * Tiny WebGL2 renderer for the first-person view: a handful of unit meshes
  * (box, cylinder, cone, quad) drawn with a model matrix and a colour, simple
- * sun + ambient lighting, up to MAX_LIGHTS spot/point lights for night, and
- * distance fog for rain. No libraries – the whole thing is a few KB.
+ * sun + ambient lighting with shadow-mapped sun shadows, up to MAX_LIGHTS
+ * spot/point lights for night, and distance fog for rain. No libraries – the
+ * whole thing is a few KB.
  */
 import type { Mat4 } from './mat4.ts';
 
-export const MAX_LIGHTS = 12;
+export const MAX_LIGHTS = 16;
+const ONE_UV: [number, number] = [1, 1];
 
 export interface Mesh {
   vao: WebGLVertexArrayObject;
   count: number;
   /** Set for indexed meshes (loaded models): UNSIGNED_SHORT or UNSIGNED_INT. */
   indexType?: number;
+  /** Its GPU buffers, for deleteMesh. */
+  buffers?: WebGLBuffer[];
 }
 
 export type RGBA = [number, number, number, number];
@@ -43,6 +47,10 @@ export interface DrawOptions {
   texture?: WebGLTexture | null;
   /** Adds this much of the base colour regardless of lighting (lamps, glass). */
   emissive?: number;
+  /** Texture repeats across the mesh's 0–1 UVs (a tiling texture needs `repeat`). */
+  uvScale?: [number, number];
+  /** Drawn as its colour only: no lighting, fog or shadow (the sky). */
+  unlit?: boolean;
 }
 
 const VS = `#version 300 es
@@ -51,14 +59,18 @@ in vec3 aNormal;
 in vec2 aUv;
 uniform mat4 uModel;
 uniform mat4 uViewProj;
+uniform mat4 uShadowVP;
+uniform vec2 uUvScale;
 out vec3 vWorld;
 out vec3 vNormal;
 out vec2 vUv;
+out vec4 vShadow;
 void main() {
   vec4 w = uModel * vec4(aPos, 1.0);
   vWorld = w.xyz;
+  vShadow = uShadowVP * w;
   vNormal = normalize(mat3(uModel) * aNormal);
-  vUv = aUv;
+  vUv = aUv * uUvScale;
   gl_Position = uViewProj * w;
 }`;
 
@@ -68,9 +80,13 @@ precision highp float;
 in vec3 vWorld;
 in vec3 vNormal;
 in vec2 vUv;
+in vec4 vShadow;
+uniform highp sampler2DShadow uShadowMap;
+uniform float uShadowOn;
 uniform vec4 uColour;
 uniform float uEmissive;
 uniform bool uUseTex;
+uniform bool uUnlit;
 uniform sampler2D uTex;
 uniform vec3 uEye;
 uniform float uAmbient;
@@ -86,15 +102,31 @@ uniform float uLightCos[MAX_LIGHTS];
 uniform float uLightRange[MAX_LIGHTS];
 uniform vec3 uLightColour[MAX_LIGHTS];
 out vec4 outColour;
+// How much sun reaches this point: 1 lit, 0 in shadow (3×3 filtered).
+float sunlit() {
+  if (uShadowOn <= 0.0) return 1.0;
+  vec3 p = vShadow.xyz / vShadow.w * 0.5 + 0.5;
+  if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
+  vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));
+  float s = 0.0;
+  for (int x = -1; x <= 1; x++)
+    for (int y = -1; y <= 1; y++) s += texture(uShadowMap, vec3(p.xy + vec2(x, y) * texel, p.z - 0.0004));
+  return mix(1.0, s / 9.0, uShadowOn);
+}
 void main() {
   vec4 base = uColour;
   if (uUseTex) base *= texture(uTex, vUv);
   if (base.a < 0.02) discard;
+  if (uUnlit) {
+    outColour = base;
+    return;
+  }
   vec3 n = normalize(vNormal);
   // Two-sided: flip normals facing away (quads, and faces seen in mirrors).
   vec3 toEye = uEye - vWorld;
   if (dot(n, toEye) < 0.0) n = -n;
-  float light = uAmbient + uSun * max(dot(n, uSunDir), 0.0);
+  float sun = uSun * max(dot(n, uSunDir), 0.0);
+  float light = uAmbient + (sun > 0.0 ? sun * sunlit() : 0.0);
   vec3 add = vec3(0.0);
   for (int i = 0; i < MAX_LIGHTS; i++) {
     if (i >= uLightCount) break;
@@ -119,6 +151,34 @@ void main() {
   outColour = vec4(col, base.a);
 }`;
 
+/** The sun's view: depth only. */
+const SHADOW_VS = `#version 300 es
+in vec3 aPos;
+uniform mat4 uModel;
+uniform mat4 uViewProj;
+void main() {
+  gl_Position = uViewProj * uModel * vec4(aPos, 1.0);
+}`;
+
+const SHADOW_FS = `#version 300 es
+precision mediump float;
+out vec4 outColour;
+void main() {
+  outColour = vec4(1.0);
+}`;
+
+function link(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
+  const p = gl.createProgram()!;
+  gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs));
+  gl.bindAttribLocation(p, 0, 'aPos');
+  gl.bindAttribLocation(p, 1, 'aNormal');
+  gl.bindAttribLocation(p, 2, 'aUv');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link error');
+  return p;
+}
+
 function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const s = gl.createShader(type)!;
   gl.shaderSource(s, src);
@@ -136,29 +196,38 @@ export class GL {
   private prog: WebGLProgram;
   private u: Record<string, WebGLUniformLocation | null> = {};
   private anisotropy: { ext: EXT_texture_filter_anisotropic; max: number } | null = null;
+  private shadowProg: WebGLProgram;
+  private su: Record<string, WebGLUniformLocation | null>;
+  private shadow: { fbo: WebGLFramebuffer; tex: WebGLTexture; size: number };
+  /** The sun's view-projection of the last shadow pass, and how dark its shadows are (0 = none). */
+  private shadowVP = new Float32Array(16);
+  private shadowOn = 0;
+  /** Drawing into the shadow map. */
+  private shadowing = false;
 
   /** Throws if WebGL2 isn't available. */
   constructor(readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
     if (!gl) throw new Error('WebGL2 not available');
     this.gl = gl;
-    const p = gl.createProgram()!;
-    gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, VS));
-    gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, FS));
-    gl.bindAttribLocation(p, 0, 'aPos');
-    gl.bindAttribLocation(p, 1, 'aNormal');
-    gl.bindAttribLocation(p, 2, 'aUv');
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link error');
+    const p = link(gl, VS, FS);
     this.prog = p;
     gl.useProgram(p);
     for (const name of [
       'uModel', 'uViewProj', 'uColour', 'uEmissive', 'uUseTex', 'uTex', 'uEye', 'uAmbient', 'uSun', 'uSunDir',
       'uFogColour', 'uFogNear', 'uFogFar', 'uLightCount', 'uLightPos', 'uLightDir', 'uLightCos', 'uLightRange', 'uLightColour',
+      'uShadowVP', 'uShadowMap', 'uShadowOn', 'uUvScale', 'uUnlit',
     ]) {
       this.u[name] = gl.getUniformLocation(p, name);
     }
     gl.uniform1i(this.u.uTex, 0);
+    gl.uniform1i(this.u.uShadowMap, 1);
+    this.shadowProg = link(gl, SHADOW_VS, SHADOW_FS);
+    this.su = {
+      uModel: gl.getUniformLocation(this.shadowProg, 'uModel'),
+      uViewProj: gl.getUniformLocation(this.shadowProg, 'uViewProj'),
+    };
+    this.shadow = this.makeShadowMap(1024);
     const ext = gl.getExtension('EXT_texture_filter_anisotropic');
     if (ext) this.anisotropy = { ext, max: gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number };
 
@@ -167,6 +236,76 @@ export class GL {
     this.cone = this.mesh(coneGeometry(14));
     this.quad = this.mesh(quadGeometry());
     gl.enable(gl.DEPTH_TEST);
+  }
+
+  /** A depth texture the sun's view is drawn into, read back with filtered compares. */
+  private makeShadowMap(size: number): { fbo: WebGLFramebuffer; tex: WebGLTexture; size: number } {
+    const gl = this.gl;
+    const tex = gl.createTexture()!;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+    const fbo = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE0);
+    return { fbo, tex, size };
+  }
+
+  /** Shadow map resolution (texels a side): 2048 on capable desktops, 1024 on phones. */
+  setShadowSize(size: number): void {
+    const s = Math.min(size, this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number);
+    if (s === this.shadow.size) return;
+    this.gl.deleteFramebuffer(this.shadow.fbo);
+    this.gl.deleteTexture(this.shadow.tex);
+    this.shadow = this.makeShadowMap(s);
+  }
+
+  get shadowSize(): number {
+    return this.shadow.size;
+  }
+
+  /**
+   * Start drawing the sun's view into the shadow map; every draw() until
+   * endShadow() only writes depth. `strength` is how dark the shadows are
+   * in the views that follow (0 turns them off without a pass).
+   */
+  beginShadow(lightViewProj: Mat4, strength: number): void {
+    const gl = this.gl;
+    this.shadowVP.set(lightViewProj);
+    this.shadowOn = strength;
+    this.shadowing = true;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadow.fbo);
+    gl.viewport(0, 0, this.shadow.size, this.shadow.size);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(2.5, 6);
+    gl.useProgram(this.shadowProg);
+    gl.uniformMatrix4fv(this.su.uViewProj, false, lightViewProj);
+  }
+
+  endShadow(): void {
+    const gl = this.gl;
+    this.shadowing = false;
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /** No shadows in the views that follow (night, or no pass this frame). */
+  noShadows(): void {
+    this.shadowOn = 0;
   }
 
   private mesh(g: { pos: number[]; normal: number[]; uv: number[] }): Mesh {
@@ -189,8 +328,10 @@ export class GL {
     const gl = this.gl;
     const vao = gl.createVertexArray()!;
     gl.bindVertexArray(vao);
+    const buffers: WebGLBuffer[] = [];
     [pos, normal, uv].forEach((data, i) => {
-      const buf = gl.createBuffer();
+      const buf = gl.createBuffer()!;
+      buffers.push(buf);
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(i);
@@ -198,13 +339,20 @@ export class GL {
     });
     let indexType: number | undefined;
     if (index) {
-      const buf = gl.createBuffer();
+      const buf = gl.createBuffer()!;
+      buffers.push(buf);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buf);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
       indexType = index instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
     }
     gl.bindVertexArray(null);
-    return { vao, count: index ? index.length : pos.length / 3, indexType };
+    return { vao, count: index ? index.length : pos.length / 3, indexType, buffers };
+  }
+
+  /** Free a mesh made by meshFromArrays. */
+  deleteMesh(m: Mesh): void {
+    this.gl.deleteVertexArray(m.vao);
+    for (const b of m.buffers ?? []) this.gl.deleteBuffer(b);
   }
 
   /** Texture from a canvas or image, mipmapped for the ground at grazing angles. */
@@ -256,6 +404,11 @@ export class GL {
     gl.uniform3f(this.u.uFogColour, env.fogColour[0], env.fogColour[1], env.fogColour[2]);
     gl.uniform1f(this.u.uFogNear, env.fogNear);
     gl.uniform1f(this.u.uFogFar, env.fogFar);
+    gl.uniformMatrix4fv(this.u.uShadowVP, false, this.shadowVP);
+    gl.uniform1f(this.u.uShadowOn, this.shadowOn);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.shadow.tex);
+    gl.activeTexture(gl.TEXTURE0);
     const n = Math.min(MAX_LIGHTS, env.lights.length);
     gl.uniform1i(this.u.uLightCount, n);
     if (n) {
@@ -289,6 +442,7 @@ export class GL {
   /** Switch to alpha-blended drawing (after all opaque parts). */
   beginTransparent(): void {
     const gl = this.gl;
+    if (this.shadowing) return; // glass casts a shadow like anything else
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
@@ -296,9 +450,21 @@ export class GL {
 
   draw(mesh: Mesh, model: Mat4, colour: RGBA, opts: DrawOptions = {}): void {
     const gl = this.gl;
+    if (this.shadowing) {
+      if (opts.unlit) return;
+      // Lamps and other glowing parts don't block the sun any differently.
+      gl.uniformMatrix4fv(this.su.uModel, false, model);
+      gl.bindVertexArray(mesh.vao);
+      if (mesh.indexType) gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
+      else gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+      return;
+    }
     gl.uniformMatrix4fv(this.u.uModel, false, model);
     gl.uniform4f(this.u.uColour, colour[0], colour[1], colour[2], colour[3]);
     gl.uniform1f(this.u.uEmissive, opts.emissive ?? 0);
+    const uv = opts.uvScale ?? ONE_UV;
+    gl.uniform2f(this.u.uUvScale, uv[0], uv[1]);
+    gl.uniform1i(this.u.uUnlit, opts.unlit ? 1 : 0);
     const tex = opts.texture ?? null;
     gl.uniform1i(this.u.uUseTex, tex ? 1 : 0);
     if (tex) {

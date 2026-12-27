@@ -4,8 +4,10 @@
  *
  * The yard floor is the 2D game's own top-down drawing turned into a
  * texture, so bay lines, numbers and hatching match the overhead view
- * exactly. Everything standing up (buildings, dock doors, buffers, trailers,
- * cones, the rig) is built from boxes, cylinders and cones.
+ * exactly. The rig, parked trailers and the yard's props (docks, buffers,
+ * fence, lamp posts, scenery) are Blender models; buildings are clad boxes,
+ * and cones, bollards and kerbs simple shapes. Everything that never moves
+ * is merged once per level so a view takes few draw calls.
  */
 import { BRAND, brandLogo } from '../config/brand.ts';
 import { theme } from '../config/theme.ts';
@@ -17,10 +19,13 @@ import type { Bay, YardLayout } from '../game/yard.ts';
 import type { Artic } from '../physics/artic.ts';
 import { Atmosphere } from '../render/atmosphere.ts';
 import { drawYard } from '../render/draw-yard.ts';
-import { GL, type Environment, type Light, type RGBA } from './gl.ts';
-import { frame, lookAt, multiply, perspective, place, transformDir, transformPoint, type Mat4 } from './mat4.ts';
+import { GL, MAX_LIGHTS, type Environment, type Light, type Mesh, type RGBA } from './gl.ts';
+import { frame, lookAt, multiply, ortho, perspective, place, transformDir, transformPoint, type Mat4 } from './mat4.ts';
 import { Cluster } from './cluster.ts';
 import { VehicleModels } from './vehicle-models.ts';
+import { dressYard, FENCE_MARGIN, type Dressing } from './yard-dressing.ts';
+import { MeshBuilder, type Built } from './mesh-builder.ts';
+import { bake, YardModels, type Batch, type Restyle } from './yard-models.ts';
 
 /** A mirror inset on screen, CSS pixels from the top-left. */
 export interface MirrorRect {
@@ -99,9 +104,32 @@ function layout(spec: VehicleSpec) {
 }
 
 const BUILDING_HEIGHT = 9;
-const POD_HEIGHT = 4.6;
+const POD_HEIGHT = 6.2;
+/** The dock model is built for this bay width and stretched to fit each bay. */
+const DOCK_MODEL_BAY = 3.8;
+/** Cladding texture tile: metres across and up. */
+const CLAD_TILE: [number, number] = [2, 4];
 const FENCE_HEIGHT = 2.2;
 const GROUND_MARGIN = 30;
+
+/**
+ * The rig's length and middle (cab front to trailer tail, or to the
+ * tractor's tail when the trailer's still parked), and the heading it lies
+ * along.
+ */
+function rigSpan(a: Artic, v: ReturnType<typeof layout>) {
+  const cab = frame(a.x, 0, a.y, a.heading);
+  const front = transformPoint(cab, v.cabFront, 0, 0);
+  const withTrailer = a.coupled || a.rigid;
+  const rear = withTrailer
+    ? transformPoint(frame(a.kingpin.x, 0, a.kingpin.y, a.trailerHeading), v.tRear, 0, 0)
+    : transformPoint(cab, -a.spec.tractor.rearOverhang, 0, 0);
+  return {
+    spine: withTrailer ? a.trailerHeading : a.heading,
+    L: Math.hypot(front[0] - rear[0], front[2] - rear[2]),
+    centre: [(front[0] + rear[0]) / 2, 1.6, (front[2] + rear[2]) / 2],
+  };
+}
 
 function rgb(hex: string, a = 1): RGBA {
   const h = hex.replace('#', '');
@@ -119,13 +147,23 @@ const WHITE: RGBA = [0.95, 0.95, 0.95, 1];
 const YELLOW: RGBA = [1, 0.8, 0.05, 1];
 const DASH: RGBA = [0.11, 0.12, 0.13, 1];
 const TRIM: RGBA = [0.2, 0.21, 0.23, 1];
+const WALL_CLADDING: RGBA = [0.78, 0.8, 0.82, 1];
+const PLINTH: RGBA = [0.6, 0.59, 0.56, 1];
+const COPING: RGBA = [0.3, 0.32, 0.35, 1];
+const PIPE: RGBA = [0.28, 0.3, 0.33, 1];
 
 /** Per-yard GPU resources, rebuilt when the level changes. */
 interface YardAssets {
   yard: YardLayout;
   ground: WebGLTexture;
   signs: Map<string, WebGLTexture>;
-  scenery: { x: number; z: number; w: number; d: number; h: number; colour: RGBA; kind: 'unit' | 'tree' }[];
+  dressing: Dressing;
+  /** Buildings, neighbouring units and dock floodlights, merged. */
+  blocks: Built[];
+  /** Personnel doors on the buildings' yard-facing walls. */
+  doors: { x: number; z: number; heading: number }[];
+  /** Every prop model in the yard merged (once the models have loaded). */
+  props: Batch | null;
 }
 
 export class FirstPerson {
@@ -134,7 +172,11 @@ export class FirstPerson {
   private logo: WebGLTexture | null = null;
   private logoAspect = 3;
   private door: WebGLTexture;
+  private cladding: WebGLTexture;
+  private skyTex: WebGLTexture;
+  private sky: Mesh;
   private models: VehicleModels;
+  private yardModels: YardModels;
   private cluster = new Cluster();
   private clusterTex: WebGLTexture | null = null;
   /** Wheel roll angles, from how far each axle has moved. */
@@ -149,7 +191,11 @@ export class FirstPerson {
   constructor(readonly canvas: HTMLCanvasElement) {
     this.g = new GL(canvas);
     this.door = this.g.texture(doorTexture());
+    this.cladding = this.g.texture(claddingTexture(), true);
+    this.skyTex = this.g.texture(skyTexture(), true);
+    this.sky = skyDome(this.g);
     this.models = new VehicleModels(this.g);
+    this.yardModels = new YardModels(this.g);
   }
 
   static supported(): boolean {
@@ -166,10 +212,30 @@ export class FirstPerson {
     if (this.assets) {
       this.g.deleteTexture(this.assets.ground);
       for (const t of this.assets.signs.values()) this.g.deleteTexture(t);
+      for (const b of this.assets.blocks) this.g.deleteMesh(b.mesh);
+      if (this.assets.props) this.yardModels.freeBatch(this.assets.props);
     }
     const signs = new Map<string, WebGLTexture>();
     for (const b of yard.bays) if (b.buffers) signs.set(b.label, this.g.texture(signTexture(b.label, !!b.target)));
-    this.assets = { yard, ground: this.g.texture(groundTexture(yard)), signs, scenery: scenery(yard) };
+    const dressing = dressYard(yard);
+    const mb = new MeshBuilder();
+    const doors: YardAssets['doors'] = [];
+    const night = !!yard.conditions.night;
+    for (const b of yard.buildings) {
+      const L = b.w;
+      const W = b.h;
+      const pod = Math.min(L, W) < 4;
+      buildBlock(mb, b.x + b.w / 2, b.y + b.h / 2, L, W, pod ? POD_HEIGHT : BUILDING_HEIGHT, (b.angle ?? 0) * DEG, WALL_CLADDING, pod ? null : yard, doors);
+    }
+    for (const u of dressing.units) buildBlock(mb, u.x, u.z, u.w, u.d, u.h, 0, u.colour, null, doors);
+    // Floodlights on the wall above each dock, lighting the apron.
+    for (const bay of yard.bays) {
+      if (!bay.buffers) continue;
+      const F = frame(bay.x, 0, bay.y, bay.heading * DEG);
+      mb.box(place(F, 0.15, 5.75, 0, 0.3, 0.12, 0.45), CHASSIS);
+      mb.box(place(F, 0.16, 5.685, 0, 0.26, 0.01, 0.4), [1, 0.96, 0.85, 1], night ? 1.6 : 0.1);
+    }
+    this.assets = { yard, ground: this.g.texture(groundTexture(yard, dressing)), signs, dressing, blocks: mb.build(this.g), doors, props: null };
     return this.assets;
   }
 
@@ -194,15 +260,17 @@ export class FirstPerson {
     const artic = session.artic;
     const assets = this.ensureAssets(yard);
     this.ensureLogo();
-    const env = environment(yard, artic, session);
+    const env = environment(yard, artic, session, assets.dressing);
     this.rollWheels(artic);
     const cab = frame(artic.x, 0, artic.y, artic.heading);
     this.models.use(artic.spec);
     const v = layout(artic.spec);
     const camera = f.camera ?? 'driver';
+    const rig = rigSpan(artic, v);
     if (camera !== 'driver') {
       // From outside: the whole rig, no mirrors and no cab interior.
       const c = this.outsideCamera(session, f, camera, v);
+      this.shadowPass(session, assets, env, rig.centre, Math.max(45, c.dist * 0.75));
       const aspect = pw / ph;
       const fovY = Math.min(62 * DEG, Math.max(38 * DEG, 2 * Math.atan(Math.tan(34 * DEG) / aspect)));
       const vp = multiply(perspective(fovY, aspect, 0.3, 900), lookAt(c.eye, c.target));
@@ -213,6 +281,7 @@ export class FirstPerson {
     }
     this.camHeading = null;
     this.updateCluster(session, f);
+    this.shadowPass(session, assets, env, rig.centre, 50);
 
     // Driver's view.
     const eye = transformPoint(cab, v.eye.x, v.eye.y, v.eye.z);
@@ -256,17 +325,7 @@ export class FirstPerson {
    * reversing; the orbit sweeps slowly round the front, lower down.
    */
   private outsideCamera(session: Session, f: FirstPersonFrame, camera: 'chase' | 'orbit', v: ReturnType<typeof layout>) {
-    const a = session.artic;
-    const cab = frame(a.x, 0, a.y, a.heading);
-    const front = transformPoint(cab, v.cabFront, 0, 0);
-    // A trailer waiting to be picked up isn't part of the rig yet.
-    const withTrailer = a.coupled || a.rigid;
-    const rear = withTrailer
-      ? transformPoint(frame(a.kingpin.x, 0, a.kingpin.y, a.trailerHeading), v.tRear, 0, 0)
-      : transformPoint(cab, -a.spec.tractor.rearOverhang, 0, 0);
-    const spine = withTrailer ? a.trailerHeading : a.heading;
-    const L = Math.hypot(front[0] - rear[0], front[2] - rear[2]);
-    const centre = [(front[0] + rear[0]) / 2, 1.6, (front[2] + rear[2]) / 2];
+    const { spine, L, centre } = rigSpan(session.artic, v);
 
     // Snap at the start of a run (or a restart); otherwise ease round.
     if (this.camHeading === null || session.stepCount === 0) this.camHeading = spine;
@@ -302,7 +361,33 @@ export class FirstPerson {
       Math.max(1.2, target[1] + Math.sin(pitch) * dist),
       target[2] + dir[2] * Math.cos(pitch) * dist,
     ];
-    return { eye, target };
+    return { eye, target, dist };
+  }
+
+  /**
+   * Draw the sun's view of everything near `focus` into the shadow map, for
+   * the views drawn after it (mirrors included). The box is snapped to whole
+   * shadow texels so shadow edges don't crawl as the rig moves. No sun (night)
+   * means no shadows; overcast rain gets faint ones.
+   */
+  private shadowPass(session: Session, assets: YardAssets, env: Environment, focus: number[], radius: number): void {
+    const g = this.g;
+    if (env.sun < 0.2) {
+      g.noShadows();
+      return;
+    }
+    const sd = env.sunDir;
+    const V = lookAt([sd[0] * 400, sd[1] * 400, sd[2] * 400], [0, 0, 0], Math.abs(sd[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0]);
+    const fx = V[0] * focus[0] + V[4] * focus[1] + V[8] * focus[2] + V[12];
+    const fy = V[1] * focus[0] + V[5] * focus[1] + V[9] * focus[2] + V[13];
+    const fz = V[2] * focus[0] + V[6] * focus[1] + V[10] * focus[2] + V[14];
+    const texel = (radius * 2) / g.shadowSize;
+    const cx = Math.round(fx / texel) * texel;
+    const cy = Math.round(fy / texel) * texel;
+    const P = ortho(cx - radius, cx + radius, cy - radius, cy + radius, -fz - 150, -fz + 150);
+    g.beginShadow(multiply(P, V), session.yard.conditions.rain ? 0.45 : 1);
+    this.drawWorld(session, assets, false);
+    g.endShadow();
   }
 
   /** Move the dials and upload the cluster's picture when it's been redrawn. */
@@ -347,30 +432,39 @@ export class FirstPerson {
     const I = frame(0, 0, 0, 0);
     const night = !!yard.conditions.night;
 
-    // Ground: endless grass, then the yard texture on top.
+    const props = this.yardModels.ready;
+    const d = a.dressing;
+
+    // Sky with clouds and far hills (in rain, just the murk).
+    if (!yard.conditions.rain) {
+      const tint: RGBA = night ? [0.05, 0.055, 0.07, 1] : [1, 1, 1, 1];
+      g.draw(this.sky, place(I, yard.width / 2, 0, yard.height / 2, 1, 1, 1), tint, { texture: this.skyTex, unlit: true });
+    }
+
+    // Ground: endless grass, then the yard texture on top, and the road on out.
     g.draw(g.quad, place(I, yard.width / 2, -0.03, yard.height / 2, 3000, 3000, 1, 0, -Math.PI / 2), rgb(theme.yardGrass));
     const gw = yard.width + GROUND_MARGIN * 2;
     const gh = yard.height + GROUND_MARGIN * 2;
     g.draw(g.quad, place(I, yard.width / 2, 0, yard.height / 2, gw, gh, 1, 0, -Math.PI / 2), [1, 1, 1, 1], { texture: a.ground });
-
-    // Surroundings beyond the fence.
-    for (const s of a.scenery) {
-      if (s.kind === 'unit') g.draw(g.box, place(I, s.x, s.h / 2, s.z, s.w, s.h, s.d), s.colour);
-      else {
-        g.draw(g.cylinder, place(I, s.x, 1.2, s.z, 0.4, 2.4, 0.4), [0.3, 0.22, 0.14, 1]);
-        g.draw(g.cone, place(I, s.x, 2 + s.h / 2, s.z, s.w, s.h, s.w), s.colour);
-      }
+    if (d.road) {
+      const r = d.road;
+      g.draw(g.quad, place(I, (r.x0 + r.x1) / 2, -0.015, (r.z0 + r.z1) / 2, r.x1 - r.x0, r.z1 - r.z0, 1, 0, -Math.PI / 2), rgb(theme.yardTarmac));
     }
 
-    for (const o of session.obstacles) this.drawObstacle(o);
+    // Buildings, then every prop in the yard (fence, docks, buffers, scenery) in a few merged draws.
+    for (const b of a.blocks) g.draw(b.mesh, I, b.colour, { texture: b.textured ? this.cladding : null, emissive: b.emissive });
+    if (props && !a.props) a.props = this.bakeProps(session, a);
+    if (a.props) this.yardModels.drawBatch(a.props, I);
+
+    for (const o of session.obstacles) this.drawObstacle(o, !!a.props);
     for (const bay of yard.bays) if (bay.buffers) this.drawDock(bay, a, night);
     this.drawRig(session.artic, driverView, night);
     if (driverView && !this.models.ready) this.drawCabInterior(session.artic);
-    this.drawFence(yard);
+    if (!a.props) this.drawFence(yard);
     this.models.flushGlass();
   }
 
-  private drawObstacle(o: Obstacle): void {
+  private drawObstacle(o: Obstacle, baked: boolean): void {
     const g = this.g;
     const b = o.box;
     const I = frame(b.cx, 0, b.cy, b.angle);
@@ -379,10 +473,7 @@ export class FirstPerson {
     switch (o.kind) {
       case 'wall':
         if (o.building) {
-          const h = Math.min(L, W) < 4 ? POD_HEIGHT : BUILDING_HEIGHT;
-          g.draw(g.box, place(I, 0, h / 2, 0, L, h, W), rgb(theme.yardBuilding));
-          g.draw(g.box, place(I, 0, h + 0.15, 0, L + 0.3, 0.3, W + 0.3), rgb(theme.yardBuildingRoof));
-          g.draw(g.box, place(I, 0, 0.6, 0, L + 0.04, 1.2, W + 0.04), [0.5, 0.5, 0.48, 1]);
+          // Merged into the yard's blocks.
         } else {
           g.draw(g.box, place(I, 0, 1.1, 0, L, 2.2, W), [0.62, 0.62, 0.6, 1]);
         }
@@ -405,7 +496,7 @@ export class FirstPerson {
         g.draw(g.cylinder, place(I, 0, 0.85, 0, 0.31, 0.12, 0.31), BLACK);
         break;
       case 'buffer':
-        g.draw(g.box, place(I, 0, 1.15, 0, L, 0.45, W), BLACK);
+        if (!baked) g.draw(g.box, place(I, 0, 1.15, 0, L, 0.45, W), BLACK);
         break;
       case 'trailer': {
         // Parked trailer: the obstacle box runs rear → front along its heading.
@@ -427,6 +518,14 @@ export class FirstPerson {
     const g = this.g;
     const F = frame(bay.x, 0, bay.y, bay.heading * DEG);
     const dw = bay.width - 0.9;
+    const sign = a.signs.get(bay.label);
+    if (a.props) {
+      // The shelter, leveller and signal are in the merged props; the door and number board are textured.
+      const k = bay.width / DOCK_MODEL_BAY;
+      g.draw(g.quad, place(F, 0.03, 2.8, 0, 3.0 * k, 3.0, 1, -Math.PI / 2), [1, 1, 1, 1], { texture: this.door });
+      g.draw(g.quad, place(F, 0.03, 4.95, 0, 1.3, 0.85, 1, -Math.PI / 2), [1, 1, 1, 1], { texture: sign, emissive: night ? 0.6 : 0 });
+      return;
+    }
     // Seal, door and leveller at the building face (bay frame: +x out of the bay).
     g.draw(g.box, place(F, 0.02, 2.85, 0, 0.06, 3.5, dw + 0.5), BLACK);
     g.draw(g.quad, place(F, 0.06, 2.85, 0, dw, 3.0, 1, -Math.PI / 2), [1, 1, 1, 1], { texture: this.door });
@@ -436,11 +535,67 @@ export class FirstPerson {
     g.draw(g.box, place(F, 0.1, 2.3, dw / 2 + 0.45, 0.12, 0.5, 0.22), BLACK);
     g.draw(g.box, place(F, 0.17, 2.3, dw / 2 + 0.45, 0.02, 0.16, 0.14), lamp, { emissive: 1.4 });
     // Number board above the door.
-    const sign = a.signs.get(bay.label);
     g.draw(g.quad, place(F, 0.07, 4.95, 0, 1.3, 0.85, 1, -Math.PI / 2), [1, 1, 1, 1], { texture: sign, emissive: night ? 0.6 : 0 });
     // Dock lamp on an arm above.
     g.draw(g.box, place(F, 0.35, 5.6, 0, 0.7, 0.08, 0.08), CHASSIS);
     g.draw(g.box, place(F, 0.7, 5.5, 0, 0.3, 0.14, 0.4), [0.9, 0.85, 0.6, 1], { emissive: night ? 1.2 : 0.1 });
+  }
+
+  /** Restyle for the yard props: car paint, and lamps lit at night. */
+  private propStyle(paint: RGBA | undefined, night: boolean): Restyle {
+    return (m) => {
+      if (m === 'car_paint' && paint) return { colour: paint };
+      if (m === 'lamp_led' || m === 'wall_light') return { colour: [1, 0.96, 0.85, 1], emissive: night ? 1.6 : 0.15 };
+      if (m === 'light_head') return night ? { colour: [0.4, 0.4, 0.38, 1] } : undefined;
+      return undefined;
+    };
+  }
+
+  /** Merge every prop model placed in this yard: scenery, fence, docks, buffers and doors. */
+  private bakeProps(session: Session, a: YardAssets): Batch {
+    const yard = session.yard;
+    const night = !!yard.conditions.night;
+    const items: { prop: string; M: Mat4; restyle?: Restyle }[] = [];
+    for (const p of a.dressing.props) {
+      const s = p.scale ?? 1;
+      items.push({ prop: p.prop, M: place(frame(p.x, 0, p.z, p.heading), 0, 0, 0, s, s, s), restyle: this.propStyle(p.colour, night) });
+    }
+    // Palisade panels and posts along each fence run (the gate is a gap between runs).
+    const PANEL = 2.75;
+    for (const sgm of a.dressing.fence) {
+      const len = Math.hypot(sgm.bx - sgm.ax, sgm.bz - sgm.az);
+      if (len < 0.5) continue;
+      const n = Math.max(1, Math.round(len / PANEL));
+      const k = len / (n * PANEL);
+      const h = Math.atan2(sgm.bz - sgm.az, sgm.bx - sgm.ax);
+      const dx = (sgm.bx - sgm.ax) / n;
+      const dz = (sgm.bz - sgm.az) / n;
+      for (let i = 0; i <= n; i++) {
+        const F = frame(sgm.ax + dx * i, 0, sgm.az + dz * i, h);
+        if (i < n) items.push({ prop: 'palisade', M: place(F, 0, 0, 0, k, 1, 1) });
+        items.push({ prop: 'palisade_post', M: F });
+      }
+    }
+    // Docks, stretched to each bay; the signal shows green on the bay you're after.
+    for (const bay of yard.bays) {
+      if (!bay.buffers) continue;
+      const F = frame(bay.x, 0, bay.y, bay.heading * DEG);
+      items.push({
+        prop: 'dock',
+        M: place(F, 0, 0, 0, 1, 1, bay.width / DOCK_MODEL_BAY),
+        restyle: (m) => {
+          if (m === 'signal_red') return bay.target ? { colour: [0.35, 0.08, 0.06, 1] } : { colour: [1, 0.2, 0.12, 1], emissive: 1.4 };
+          if (m === 'signal_green') return bay.target ? { colour: [0.2, 1, 0.45, 1], emissive: 1.4 } : { colour: [0.06, 0.25, 0.12, 1] };
+          if (m === 'lamp_led') return { colour: [1, 0.96, 0.85, 1], emissive: night ? 1.6 : 0.15 };
+          return undefined;
+        },
+      });
+    }
+    for (const o of session.obstacles) {
+      if (o.kind === 'buffer') items.push({ prop: 'buffer', M: frame(o.box.cx, 0, o.box.cy, o.box.angle) });
+    }
+    for (const d of a.doors) items.push({ prop: 'door', M: frame(d.x, 0, d.z, d.heading), restyle: this.propStyle(undefined, night) });
+    return bake(this.yardModels, items, this.g);
   }
 
   private drawFence(yard: YardLayout): void {
@@ -660,9 +815,90 @@ export class FirstPerson {
   }
 }
 
+// ---- Buildings ------------------------------------------------------------------
+
+/**
+ * A clad building into the mesh builder: concrete plinth, ribbed steel walls
+ * with a darker band at the top, and a coping round the flat roof. With
+ * `yard`, the walls facing into it get downpipes, and personnel doors
+ * (returned in `doors`, drawn from the prop models).
+ */
+function buildBlock(
+  mb: MeshBuilder,
+  cx: number,
+  cz: number,
+  L: number,
+  W: number,
+  h: number,
+  angle: number,
+  colour: RGBA,
+  yard: YardLayout | null,
+  doors: { x: number; z: number; heading: number }[],
+): void {
+  const I = frame(cx, 0, cz, angle);
+  const band = Math.min(1.2, h * 0.14);
+  const plinth = 1.2;
+  const upper = rgb(theme.yardBuilding);
+  const faces: { x: number; z: number; len: number; yaw: number; nx: number; nz: number }[] = [
+    { x: L / 2, z: 0, len: W, yaw: -Math.PI / 2, nx: 1, nz: 0 },
+    { x: -L / 2, z: 0, len: W, yaw: Math.PI / 2, nx: -1, nz: 0 },
+    { x: 0, z: W / 2, len: L, yaw: 0, nx: 0, nz: 1 },
+    { x: 0, z: -W / 2, len: L, yaw: Math.PI, nx: 0, nz: -1 },
+  ];
+  const wallH = h - band - plinth;
+  for (const f of faces) {
+    const ox = f.x + f.nx * 0.01;
+    const oz = f.z + f.nz * 0.01;
+    mb.quad(place(I, ox, plinth + wallH / 2, oz, f.len, wallH, 1, f.yaw), colour, [f.len / CLAD_TILE[0], wallH / CLAD_TILE[1]]);
+    mb.quad(place(I, ox, h - band / 2, oz, f.len, band, 1, f.yaw), upper, [f.len / CLAD_TILE[0], band / CLAD_TILE[1]]);
+  }
+  mb.box(place(I, 0, plinth / 2, 0, L + 0.06, plinth, W + 0.06), PLINTH);
+  mb.box(place(I, 0, h - 0.05, 0, L - 0.02, 0.1, W - 0.02), rgb(theme.yardBuildingRoof));
+  mb.box(place(I, 0, h + 0.1, 0, L + 0.08, 0.2, W + 0.08), COPING);
+  if (!yard) return;
+
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const toWorld = (lx: number, lz: number) => ({ x: cx + c * lx - s * lz, z: cz + s * lx + c * lz });
+  const nearDock = (p: { x: number; z: number }, gap: number) =>
+    yard.bays.some((bay) => bay.buffers && Math.hypot(bay.x - p.x, bay.y - p.z) < bay.width / 2 + gap);
+  const blocked = (p: { x: number; z: number }) =>
+    yard.buildings.some((b) => {
+      const bx = b.x + b.w / 2;
+      const bz = b.y + b.h / 2;
+      const ba = -((b.angle ?? 0) * DEG);
+      const px = (p.x - bx) * Math.cos(ba) - (p.z - bz) * Math.sin(ba);
+      const pz = (p.x - bx) * Math.sin(ba) + (p.z - bz) * Math.cos(ba);
+      return Math.abs(px) < b.w / 2 && Math.abs(pz) < b.h / 2;
+    });
+  for (const f of faces) {
+    if (f.len < 10) continue;
+    // Only the walls that face into the yard get doors and pipes.
+    const mid = toWorld(f.x + f.nx * 2, f.z + f.nz * 2);
+    if (mid.x < 0 || mid.x > yard.width || mid.z < 0 || mid.z > yard.height) continue;
+    const tx = -f.nz; // along the face
+    const tz = f.nx;
+    // Downpipes every 14 m or so, missing the dock doors.
+    const pipes = Math.max(2, Math.round(f.len / 14) + 1);
+    for (let i = 0; i < pipes; i++) {
+      const t = -f.len / 2 + 0.4 + (i / (pipes - 1)) * (f.len - 0.8);
+      const lp = { x: f.x + tx * t + f.nx * 0.07, z: f.z + tz * t + f.nz * 0.07 };
+      if (nearDock(toWorld(lp.x, lp.z), 0.3) || blocked(toWorld(lp.x + f.nx * 0.4, lp.z + f.nz * 0.4))) continue;
+      mb.box(place(I, lp.x, h / 2, lp.z, 0.1, h, 0.1), PIPE);
+    }
+    // A personnel door near each end of the wall, clear of the docks.
+    for (const t of [-f.len / 2 + 4, f.len / 2 - 4]) {
+      const lp = { x: f.x + tx * t, z: f.z + tz * t };
+      const wp = toWorld(lp.x, lp.z);
+      if (nearDock(wp, 2) || blocked(toWorld(lp.x + f.nx, lp.z + f.nz))) continue;
+      doors.push({ x: wp.x, z: wp.z, heading: angle + Math.atan2(f.nz, f.nx) });
+    }
+  }
+}
+
 // ---- Lighting -------------------------------------------------------------------
 
-function environment(yard: YardLayout, artic: Artic, session: Session): Environment {
+function environment(yard: YardLayout, artic: Artic, session: Session, dressing: Dressing): Environment {
   const c = yard.conditions;
   const lights: Light[] = [];
   const T = frame(artic.x, 0, artic.y, artic.heading);
@@ -691,16 +927,24 @@ function environment(yard: YardLayout, artic: Artic, session: Session): Environm
       .filter((b) => b.buffers)
       .map((b) => ({ b, d: Math.hypot(b.x - artic.x, b.y - artic.y) - (b.target ? 1000 : 0) }))
       .sort((p, q) => p.d - q.d)
-      .slice(0, 7);
+      .slice(0, 6);
     for (const { b } of docks) {
       const F = frame(b.x, 0, b.y, b.heading * DEG);
       lights.push({
-        pos: transformPoint(F, 0.8, 5.4, 0),
+        pos: transformPoint(F, 0.5, 5.6, 0),
         dir: norm(transformDir(F, 0.5, -1, 0)),
         cosCut: 0.45,
-        range: b.target ? 22 : 16,
-        colour: b.target ? [0.8, 0.75, 0.55] : [0.45, 0.42, 0.3],
+        range: b.target ? 28 : 24,
+        colour: b.target ? [1.6, 1.5, 1.15] : [1.2, 1.12, 0.85],
       });
+    }
+    // Lamp posts: pools of light on the tarmac, the nearest few.
+    const lamps = dressing.lamps
+      .map((l) => ({ l, d: Math.hypot(l.x - artic.x, l.z - artic.y) }))
+      .sort((p, q) => p.d - q.d)
+      .slice(0, MAX_LIGHTS - lights.length);
+    for (const { l } of lamps) {
+      lights.push({ pos: [l.x, l.y, l.z], dir: [0, -1, 0], cosCut: 0.25, range: 32, colour: [1.6, 1.45, 1.1] });
     }
     return {
       sky: [0.02, 0.03, 0.05],
@@ -733,7 +977,7 @@ function environment(yard: YardLayout, artic: Artic, session: Session): Environm
 // ---- Textures -------------------------------------------------------------------
 
 /** The yard floor, drawn by the 2D renderer. */
-function groundTexture(yard: YardLayout): HTMLCanvasElement {
+function groundTexture(yard: YardLayout, dressing: Dressing): HTMLCanvasElement {
   const gw = yard.width + GROUND_MARGIN * 2;
   const gh = yard.height + GROUND_MARGIN * 2;
   const k = Math.min(24, 4096 / Math.max(gw, gh));
@@ -744,6 +988,7 @@ function groundTexture(yard: YardLayout): HTMLCanvasElement {
   ctx.scale(k, k);
   ctx.translate(GROUND_MARGIN, GROUND_MARGIN);
   drawYard(ctx, yard);
+  drawSurroundings(ctx, dressing);
   Atmosphere.wetTarmac(ctx, yard);
   return c;
 }
@@ -785,31 +1030,159 @@ function doorTexture(): HTMLCanvasElement {
   return c;
 }
 
-/** Neighbouring units and trees outside the fence, fixed per yard. */
-function scenery(yard: YardLayout): YardAssets['scenery'] {
-  const out: YardAssets['scenery'] = [];
-  let seed = Math.round(yard.width * 131 + yard.height * 17);
+/** The road out of the gate and the staff car park, on the grass round the yard. */
+function drawSurroundings(ctx: CanvasRenderingContext2D, d: Dressing): void {
+  ctx.fillStyle = theme.yardTarmac;
+  if (d.road) {
+    const r = d.road;
+    // Start the road on the yard's side of the fence so the two meet under the gate.
+    const pad = FENCE_MARGIN + 0.2;
+    ctx.fillRect(r.x0, r.z0 - (r.z0 < 0 ? 0 : pad), r.x1 - r.x0, r.z1 - r.z0 + pad);
+    ctx.fillRect(r.x0 - (r.x0 < 0 ? 0 : pad), r.z0, r.x1 - r.x0 + pad, r.z1 - r.z0);
+    // Centre line.
+    ctx.strokeStyle = 'rgba(242,242,242,0.8)';
+    ctx.lineWidth = 0.12;
+    ctx.setLineDash([2, 3]);
+    ctx.beginPath();
+    if (r.x1 - r.x0 < r.z1 - r.z0) {
+      ctx.moveTo((r.x0 + r.x1) / 2, r.z0 + 2);
+      ctx.lineTo((r.x0 + r.x1) / 2, r.z1);
+    } else {
+      ctx.moveTo(r.x0 + 2, (r.z0 + r.z1) / 2);
+      ctx.lineTo(r.x1, (r.z0 + r.z1) / 2);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  if (d.carPark) {
+    const r = d.carPark.rect;
+    ctx.fillStyle = theme.yardTarmac;
+    ctx.fillRect(r.x0, r.z0, r.x1 - r.x0, r.z1 - r.z0);
+    ctx.strokeStyle = '#e8e8e2';
+    ctx.lineWidth = 0.1;
+    ctx.beginPath();
+    for (const s of d.carPark.spaces) {
+      ctx.moveTo(s.ax, s.az);
+      ctx.lineTo(s.bx, s.bz);
+    }
+    ctx.stroke();
+  }
+}
+
+/** Ribbed steel cladding, one 2 m × 4 m tile (greys: the draw colour tints it). */
+function claddingTexture(): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#e9ebed';
+  ctx.fillRect(0, 0, 128, 256);
+  const ribs = 6;
+  const pitch = 128 / ribs;
+  for (let i = 0; i < ribs; i++) {
+    const x = i * pitch;
+    // Trapezoidal rib: a lit crown with a shaded flank either side.
+    ctx.fillStyle = '#c9ccd0';
+    ctx.fillRect(x + pitch * 0.18, 0, pitch * 0.1, 256);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x + pitch * 0.28, 0, pitch * 0.22, 256);
+    ctx.fillStyle = '#b4b8bd';
+    ctx.fillRect(x + pitch * 0.5, 0, pitch * 0.1, 256);
+  }
+  // Sheet end lap at the top of the tile, and a little weathering.
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
+  ctx.fillRect(0, 0, 128, 2);
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, 'rgba(0,0,0,0)');
+  grad.addColorStop(1, 'rgba(60,55,45,0.08)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 256);
+  return c;
+}
+
+const SKY_RADIUS = 520;
+const SKY_TOP = 180;
+const SKY_BOTTOM = -12;
+const SKY_REPEAT = 3;
+
+/** An open cylinder round the yard, textured with the sky (its top meets the clear colour). */
+function skyDome(g: GL): Mesh {
+  const n = 48;
+  const pos: number[] = [];
+  const normal: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = (i / n) * Math.PI * 2;
+    const x = Math.cos(t) * SKY_RADIUS;
+    const z = Math.sin(t) * SKY_RADIUS;
+    pos.push(x, SKY_TOP, z, x, SKY_BOTTOM, z);
+    normal.push(-Math.cos(t), 0, -Math.sin(t), -Math.cos(t), 0, -Math.sin(t));
+    uv.push((i / n) * SKY_REPEAT, 0, (i / n) * SKY_REPEAT, 1);
+    if (i < n) {
+      const k = i * 2;
+      idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+    }
+  }
+  return g.meshFromArrays(new Float32Array(pos), new Float32Array(normal), new Float32Array(uv), new Uint16Array(idx));
+}
+
+/** Sky band: blue fading to haze at the horizon, soft clouds, and low hills. */
+function skyTexture(): HTMLCanvasElement {
+  const W = 1024;
+  const H = 256;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d')!;
+  const horizon = Math.round(((SKY_TOP - 0) / (SKY_TOP - SKY_BOTTOM)) * H);
+  // Top row matches the clear colour (0.62, 0.74, 0.87) so the band's edge doesn't show.
+  const grad = ctx.createLinearGradient(0, 0, 0, horizon);
+  grad.addColorStop(0, 'rgb(158,189,222)');
+  grad.addColorStop(0.7, 'rgb(182,204,226)');
+  grad.addColorStop(1, 'rgb(205,216,226)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+  let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  const units: RGBA[] = [
-    [0.55, 0.6, 0.66, 1],
-    [0.66, 0.66, 0.62, 1],
-    [0.45, 0.52, 0.6, 1],
-    [0.7, 0.68, 0.64, 1],
-  ];
-  // A row of units behind the far fence and along the sides.
-  for (let x = -10; x < yard.width + 10; x += 34 + rnd() * 10) {
-    out.push({ x, z: yard.height + 24 + rnd() * 10, w: 26 + rnd() * 8, d: 18, h: 7 + rnd() * 5, colour: units[Math.floor(rnd() * 4)], kind: 'unit' });
-  }
-  for (let z = 8; z < yard.height + 20; z += 30 + rnd() * 10) {
-    out.push({ x: -26 - rnd() * 8, z, w: 18, d: 24, h: 6 + rnd() * 4, colour: units[Math.floor(rnd() * 4)], kind: 'unit' });
-    out.push({ x: yard.width + 26 + rnd() * 8, z, w: 18, d: 24, h: 6 + rnd() * 4, colour: units[Math.floor(rnd() * 4)], kind: 'unit' });
-  }
+  // Clouds: clusters of soft blobs, flatter and smaller towards the horizon. Drawn
+  // three times across so they wrap round the seam.
   for (let i = 0; i < 26; i++) {
-    const side = Math.floor(rnd() * 3);
-    const x = side === 0 ? -6 - rnd() * 6 : side === 1 ? yard.width + 6 + rnd() * 6 : rnd() * yard.width;
-    const z = side === 2 ? yard.height + 5 + rnd() * 5 : 10 + rnd() * (yard.height - 5);
-    const h = 4 + rnd() * 4;
-    out.push({ x, z, w: 2.5 + rnd() * 2, d: 0, h, colour: [0.2 + rnd() * 0.08, 0.36 + rnd() * 0.1, 0.18, 1], kind: 'tree' });
+    const cx = rnd() * W;
+    const cy = 40 + rnd() * (horizon - 90);
+    const scale = 0.4 + (cy / horizon) * 0.5;
+    const blobs = 4 + Math.floor(rnd() * 5);
+    for (let j = 0; j < blobs; j++) {
+      const bx = cx + (rnd() - 0.5) * 90 * scale;
+      const by = cy + (rnd() - 0.5) * 14 * scale;
+      const r = (18 + rnd() * 26) * scale;
+      for (const off of [-W, 0, W]) {
+        const g2 = ctx.createRadialGradient(bx + off, by, 0, bx + off, by, r);
+        g2.addColorStop(0, 'rgba(255,255,255,0.75)');
+        g2.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g2;
+        ctx.beginPath();
+        ctx.ellipse(bx + off, by, r, r * 0.55, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
-  return out;
+  // Two rows of hills, the far one paler. Heights are sums of sines with whole
+  // numbers of waves, so they meet up across the seam.
+  const ridge = (amp: number, base: number, colour: string, phase: number) => {
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (let x = 0; x <= W; x += 4) {
+      const t = (x / W) * Math.PI * 2;
+      const y = base - amp * (0.55 + 0.25 * Math.sin(t * 2 + phase) + 0.15 * Math.sin(t * 5 + phase * 2) + 0.08 * Math.sin(t * 11 + phase * 3));
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    ctx.fill();
+  };
+  ridge(22, horizon, 'rgb(160,178,182)', 0.7);
+  ridge(12, horizon + 1, 'rgb(128,150,140)', 2.1);
+  return c;
 }
