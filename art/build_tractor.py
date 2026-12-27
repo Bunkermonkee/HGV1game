@@ -69,6 +69,8 @@ EYE = Vector((CAB_FRONT - 0.95, -0.55, 2.55))
 MIRROR_X = CAB_FRONT - 0.45
 MIRROR_Y = HW + MIRROR_REACH
 MIRROR_Z = 2.35
+# Instrument cluster face: 0.65 m in front of the driver's eye.
+CLUSTER_X = EYE.x + 0.65
 
 # ---- Materials ------------------------------------------------------------------
 
@@ -83,6 +85,14 @@ def make_materials():
     material('tyre', srgb('#151515'), rough=0.9)
     material('rim', srgb('#c9ccd0'), rough=0.3, metal=0.7)
     material('glass', srgb('#1e2a33'), rough=0.05)
+    material('seat', srgb('#33363b'), rough=0.9)
+    material('dash_screen', srgb('#0b0d10'), rough=0.3)
+    material('dash_display', srgb('#1a3550'), rough=0.2, emit=0.6)
+    material('dash_switch', srgb('#2e3135'), rough=0.6)
+    material('dash_hazard', srgb('#c8281e'), rough=0.5)
+    material('dash_vent', srgb('#0e0f11'), rough=0.9)
+    material('dash_accent', srgb('#9ea4aa'), rough=0.3, metal=0.8)
+    material('paper', srgb('#f1efe6'), rough=0.9)
     material('mirror_glass', srgb('#9fb0bd'), rough=0.02, metal=1.0)
     material('light_head', srgb('#fff6dc'), rough=0.2, emit=0.6)
     material('light_tail', srgb('#c0100c'), rough=0.3, emit=0.4)
@@ -238,7 +248,13 @@ def build_cab(coll):
 
 
 def build_interior(coll):
-    """What the driver sees: dashboard, binnacle, sun visor, floor, seats."""
+    """What the driver sees: dashboard, the instrument cluster in its hood,
+    the centre stack, door trims, seats and bunk.
+
+    The cluster face (dash_cluster, material dash_screen) is a UV-mapped
+    quad: the game draws working dials onto it every frame. It sits where
+    the driver sees it just above the steering wheel, as in a real cab.
+    """
     glass_x = CAB_FRONT - 0.10
     # Dashboard: a wedge from the screen base sloping back towards the driver.
     prism('dashboard', coll, [
@@ -248,24 +264,80 @@ def build_interior(coll):
         (glass_x - 0.45, 2.10),
         (glass_x - 0.70, 2.00),
     ], -HW + 0.07, HW - 0.07, 'dashboard', bevel=0.03)
-    # Instrument binnacle in front of the driver, and the centre stack.
-    box('dash_binnacle', coll, glass_x - 0.82, glass_x - 0.55, -0.92, -0.22, 1.98, 2.20, 'dashboard', bevel=0.04)
-    box('dash_centre', coll, glass_x - 0.78, glass_x - 0.40, -0.15, 0.25, 1.40, 2.07, 'dashboard', bevel=0.03)
+    # Demist vents along the foot of the windscreen.
+    bm = bmesh.new()
+    for y0 in (-1.05, -0.45, 0.15, 0.75):
+        for i in range(4):
+            x = glass_x - 0.11 + i * 0.022
+            box_bm(bm, x, x + 0.01, y0, y0 + 0.3, 2.06, 2.08)
+    new_object('dash_vents', bm, coll, ['dash_vent'])
+
+    # Instrument cluster: a hood in front of the driver with the dial face set into it.
+    cy0, cy1 = EYE.y - 0.23, EYE.y + 0.23  # 0.46 m wide, centred on the driver
+    cz0, cz1 = 2.18, 2.41  # 0.23 m tall: a 2:1 face
+    fx0, fx1 = CLUSTER_X - 0.015, CLUSTER_X + 0.015  # face leans back a little
+    # Kept slim: anything above the face hides the road ahead.
+    bm = bmesh.new()
+    box_bm(bm, fx1 + 0.005, fx1 + 0.06, cy0 - 0.025, cy1 + 0.025, 2.08, cz1 + 0.025)  # back
+    box_bm(bm, fx1 - 0.03, fx1 + 0.06, cy0 - 0.025, cy1 + 0.025, cz1 + 0.005, cz1 + 0.025)  # visor
+    for y0, y1 in ((cy0 - 0.025, cy0), (cy1, cy1 + 0.025)):
+        box_bm(bm, fx0 - 0.02, fx1 + 0.06, y0, y1, 2.08, cz1 + 0.025)  # cheeks
+    box_bm(bm, fx0 - 0.02, fx1 + 0.06, cy0, cy1, 2.08, cz0)  # lower bezel
+    new_object('dash_binnacle', bm, coll, ['dashboard'])
+    bm = bmesh.new()
+    uv = bm.loops.layers.uv.new('UVMap')
+    # Corners seen from the seat: left is +y. U left → right, V bottom → top.
+    corners = [(fx0, cy1, cz0, 0, 0), (fx0, cy0, cz0, 1, 0), (fx1, cy0, cz1, 1, 1), (fx1, cy1, cz1, 0, 1)]
+    f = bm.faces.new([bm.verts.new(c[:3]) for c in corners])
+    for loop, c in zip(f.loops, corners):
+        loop[uv].uv = c[3:]
+    face = new_object('dash_cluster', bm, coll, ['dash_screen'])
+    # new_object points normals away from the middle of the mesh; this one
+    # is flat, so make sure it faces the driver (−x).
+    if face.data.polygons[0].normal.x > 0:
+        face.data.flip_normals()
+
+    # Centre stack, turned towards the driver: radio/sat-nav screen, switches, vents.
+    stack = bmesh.new()
+    box_bm(stack, -0.16, 0.16, -0.22, 0.22, 1.50, 2.12, mat=0)
+    box_bm(stack, -0.175, -0.16, -0.17, 0.17, 1.92, 2.08, mat=1)  # screen
+    for row, z in enumerate((1.78, 1.70)):
+        for i in range(5):
+            y = -0.16 + i * 0.08
+            box_bm(stack, -0.172, -0.16, y, y + 0.05, z, z + 0.04, mat=2 if (row, i) != (0, 2) else 3)
+    for y0 in (-0.18, 0.06):
+        box_bm(stack, -0.17, -0.16, y0, y0 + 0.12, 1.84, 1.89, mat=4)
+    ob = new_object('dash_centre', stack, coll, ['dashboard', 'dash_display', 'dash_switch', 'dash_hazard', 'dash_vent'])
+    ob.location = (glass_x - 0.30, 0.02, 0)
+    ob.rotation_euler = (0, 0, math.radians(18))
+
+    # Paperwork on the passenger side of the dash.
+    box('delivery_notes', coll, glass_x - 0.28, glass_x - 0.08, 0.35, 0.62, 2.085, 2.095, 'paper')
+
     # Steering column (the wheel itself is drawn by the game).
     bm = bmesh.new()
     cylinder_bm(bm, (0, 0, 0), 0.06, 0.55, axis='X', segments=10)
     col = new_object('steering_column', bm, coll, ['dashboard'])
     col.location = (glass_x - 0.85, EYE.y, 1.85)
     col.rotation_euler = (0, math.radians(-35), 0)
+
+    # Door trims: armrest and pull handle each side.
+    for s, tag in ((1, 'L'), (-1, 'R')):
+        y0, y1 = sorted((s * (HW - 0.15), s * (HW - 0.06)))
+        box('door_armrest_' + tag, coll, CAB_REAR + 1.15, CAB_FRONT - 0.45, y0, y1, 1.86, 1.95, 'cab_trim', bevel=0.02)
+        y0, y1 = sorted((s * (HW - 0.12), s * (HW - 0.07)))
+        box('door_handle_' + tag, coll, CAB_FRONT - 0.62, CAB_FRONT - 0.48, y0, y1, 2.00, 2.04, 'dash_accent', bevel=0.01)
+
     # Interior sun visors.
     for tag, (y0, y1) in (('R', (-1.05, -0.15)), ('L', (0.15, 1.05))):
         box('interior_visor_' + tag, coll, CAB_FRONT - 0.45, CAB_FRONT - 0.15, y0, y1, 3.30, 3.33, 'cab_interior', bevel=0.01)
     # Floor and engine tunnel.
     box('cab_floor', coll, CAB_REAR + 0.06, glass_x - 0.02, -HW + 0.06, HW - 0.06, CAB_FLOOR + 0.06, CAB_FLOOR + 0.10, 'cab_interior')
-    # Seats.
+    # Seats with headrests.
     for tag, y in (('driver', EYE.y), ('passenger', -EYE.y)):
-        box('seat_base_' + tag, coll, EYE.x - 0.40, EYE.x + 0.10, y - 0.27, y + 0.27, 1.62, 1.75, 'cab_interior', bevel=0.04)
-        box('seat_back_' + tag, coll, EYE.x - 0.55, EYE.x - 0.40, y - 0.25, y + 0.25, 1.75, 2.55, 'cab_interior', bevel=0.04)
+        box('seat_base_' + tag, coll, EYE.x - 0.40, EYE.x + 0.10, y - 0.27, y + 0.27, 1.62, 1.75, 'seat', bevel=0.04)
+        box('seat_back_' + tag, coll, EYE.x - 0.55, EYE.x - 0.40, y - 0.25, y + 0.25, 1.75, 2.45, 'seat', bevel=0.04)
+        box('seat_headrest_' + tag, coll, EYE.x - 0.56, EYE.x - 0.44, y - 0.14, y + 0.14, 2.50, 2.72, 'seat', bevel=0.03)
     # Bunk across the back wall.
     box('bunk', coll, CAB_REAR + 0.06, CAB_REAR + 0.75, -HW + 0.06, HW - 0.06, 1.15, 1.70, 'cab_interior', bevel=0.03)
 

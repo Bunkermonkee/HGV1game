@@ -35,6 +35,8 @@ export interface TractorLook extends Lamps {
   /** From the driver's seat: the glass isn't drawn. */
   driverView: boolean;
   cab: RGBA;
+  /** The instrument cluster's picture, for the dash_screen face. */
+  dash: WebGLTexture | null;
 }
 
 export interface TrailerLook extends Lamps {
@@ -93,6 +95,7 @@ export class VehicleModels {
       else if (part.name.startsWith('wheel_')) local = multiply(turn(part.origin, 0, look.spin), part.matrix);
       this.drawPart(part, multiply(T, local), (m, c) => {
         if (m === 'cab_paint') return { colour: look.cab };
+        if (m === 'dash_screen' && look.dash) return { colour: [1, 1, 1, 1], emissive: 0.9, texture: look.dash };
         if (m === 'glass') return look.driverView ? null : 'glass';
         return lamp(m, c, look);
       });
@@ -125,7 +128,7 @@ export class VehicleModels {
   private drawPart(
     part: Part,
     model: Mat4,
-    style: (material: string, colour: RGBA) => { colour: RGBA; emissive?: number } | 'glass' | null,
+    style: (material: string, colour: RGBA) => Style | 'glass' | null,
   ): void {
     for (const p of part.prims) {
       const s = style(p.material, p.colour);
@@ -134,13 +137,19 @@ export class VehicleModels {
         this.glass.push({ mesh: p.mesh, model, colour: [p.colour[0], p.colour[1], p.colour[2], 0.45] });
         continue;
       }
-      this.g.draw(p.mesh, model, s.colour, { emissive: s.emissive ?? 0 });
+      this.g.draw(p.mesh, model, s.colour, { emissive: s.emissive ?? 0, texture: s.texture });
     }
   }
 }
 
+interface Style {
+  colour: RGBA;
+  emissive?: number;
+  texture?: WebGLTexture;
+}
+
 /** How bright each kind of lamp is: by day a hint, at night (or in use) properly lit. */
-function lamp(material: string, colour: RGBA, l: Lamps): { colour: RGBA; emissive?: number } {
+function lamp(material: string, colour: RGBA, l: Lamps): Style {
   switch (material) {
     case 'light_head':
       return { colour, emissive: l.night ? 2 : 0.4 };
@@ -164,6 +173,10 @@ function lamp(material: string, colour: RGBA, l: Lamps): { colour: RGBA; emissiv
       return { colour, emissive: l.night ? 0.5 : 0.05 };
     case 'mirror_glass':
       return { colour, emissive: 0.35 };
+    case 'dash_display':
+      return { colour, emissive: 0.7 };
+    case 'dash_hazard':
+      return { colour, emissive: 0.15 };
     default:
       return { colour };
   }

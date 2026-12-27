@@ -930,7 +930,7 @@ function renderFirstPerson(fpv: FirstPerson, dt: number): void {
     }
   }
   const rects = mirrorRects(viewW, top, bottom);
-  fpv.render(session, { viewW, viewH, dpr, lookYaw, mirrors: rects });
+  fpv.render(session, { viewW, viewH, dpr, lookYaw, mirrors: rects, dt: paused ? 0 : dt, throttle: lastThrottle });
   drawMirrorFrames(ctx, rects);
   if (session.yard.conditions.rain) atmosphere.drawRain(ctx, viewW, viewH, paused ? 0 : dt);
   if (!playing) return;

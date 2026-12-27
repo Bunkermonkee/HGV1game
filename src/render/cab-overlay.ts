@@ -49,7 +49,8 @@ export function drawMirrorFrames(ctx: CanvasRenderingContext2D, rects: MirrorRec
 export function drawCabWheel(ctx: CanvasRenderingContext2D, artic: Artic, viewW: number, viewH: number): void {
   const R = Math.min(viewW * 0.22, viewH * 0.36);
   const cx = viewW / 2;
-  const cy = viewH + R * 0.28;
+  // Low enough that the instrument cluster shows above the rim.
+  const cy = viewH + R * 0.62;
   const turn = (artic.steer / (STEERING.maxAngle * DEG)) * STEERING.wheelTurnsToLock * Math.PI * 2;
   ctx.save();
   ctx.translate(cx, cy);

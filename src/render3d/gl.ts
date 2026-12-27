@@ -224,6 +224,14 @@ export class GL {
     return t;
   }
 
+  /** Replace a texture's picture (same size), e.g. a canvas redrawn every frame. */
+  updateTexture(t: WebGLTexture, src: TexImageSource): void {
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    gl.generateMipmap(gl.TEXTURE_2D);
+  }
+
   deleteTexture(t: WebGLTexture | null | undefined): void {
     if (t) this.gl.deleteTexture(t);
   }

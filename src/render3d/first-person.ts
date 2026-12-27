@@ -19,6 +19,7 @@ import { Atmosphere } from '../render/atmosphere.ts';
 import { drawYard } from '../render/draw-yard.ts';
 import { GL, type Environment, type Light, type RGBA } from './gl.ts';
 import { frame, lookAt, multiply, perspective, place, transformDir, transformPoint, type Mat4 } from './mat4.ts';
+import { Cluster } from './cluster.ts';
 import { VehicleModels } from './vehicle-models.ts';
 
 /** A mirror inset on screen, CSS pixels from the top-left. */
@@ -37,6 +38,10 @@ export interface FirstPersonFrame {
   /** Where the driver is looking, relative to straight ahead (radians, + = right). */
   lookYaw: number;
   mirrors: MirrorRect[];
+  /** Seconds since the last frame (0 while paused), for the dials. */
+  dt: number;
+  /** -1, 0 or 1: the pedal being pressed. */
+  throttle: number;
 }
 
 // ---- Vehicle geometry (metres, vehicle frames: +x forwards, +z right) ----------
@@ -89,6 +94,8 @@ export class FirstPerson {
   private logoAspect = 3;
   private door: WebGLTexture;
   private models: VehicleModels;
+  private cluster = new Cluster();
+  private clusterTex: WebGLTexture | null = null;
   /** Wheel roll angles, from how far each axle has moved. */
   private spinTractor = 0;
   private spinTrailer = 0;
@@ -145,6 +152,7 @@ export class FirstPerson {
     this.ensureLogo();
     const env = environment(yard, artic, session);
     this.rollWheels(artic);
+    this.updateCluster(session, f);
     const cab = frame(artic.x, 0, artic.y, artic.heading);
 
     // Driver's view.
@@ -179,6 +187,26 @@ export class FirstPerson {
       this.drawWorld(session, assets, false);
     }
     g.endViews();
+  }
+
+  /** Move the dials and upload the cluster's picture when it's been redrawn. */
+  private updateCluster(session: Session, f: FirstPersonFrame): void {
+    if (!this.models.ready) return;
+    const a = session.artic;
+    const redrawn = this.cluster.update({
+      dt: f.dt,
+      speed: a.speed,
+      gear: a.gear,
+      throttle: f.throttle,
+      handbrake: a.handbrake,
+      braking: a.braking,
+      coupled: a.coupled,
+      pickUp: !!session.yard.pickup,
+      night: !!session.yard.conditions.night,
+    });
+    if (!redrawn) return;
+    if (this.clusterTex) this.g.updateTexture(this.clusterTex, this.cluster.canvas);
+    else this.clusterTex = this.g.texture(this.cluster.canvas);
   }
 
   /** Turn the wheels by how far the tractor's rear axle and the trailer's bogie moved. */
@@ -345,7 +373,7 @@ export class FirstPerson {
     const reversing = artic.gear === 'R';
 
     if (this.models.ready) {
-      this.models.drawTractor(T, { steer: artic.steer, spin: this.spinTractor, night, braking: artic.braking, reversing, driverView, cab: cabColour });
+      this.models.drawTractor(T, { steer: artic.steer, spin: this.spinTractor, night, braking: artic.braking, reversing, driverView, cab: cabColour, dash: this.clusterTex });
       this.drawTrailer(K, rgb(theme.trailerCurtain), !artic.coupled, artic.coupled && reversing, night, true, {
         braking: artic.coupled && artic.braking,
         spin: this.spinTrailer,

@@ -205,9 +205,17 @@ After **Play** (or **Daily Yard**) the player picks **Overhead View** or
   couple and then wind up, and the brake, reversing and marker lamps light
   up. Parked trailers in the yard use the same model in their own colours.
   The cab is hollow with real window openings, so from the seat you look out
-  past the actual pillars and dashboard. The models (about 560 KB) only
+  past the actual pillars and dashboard. The models (about 620 KB) only
   download the first time someone picks First Person; until they arrive, or
   if they can't, the old box-built rig is drawn instead.
+- **The dashboard:** the instrument cluster in front of the driver works.
+  The speedometer and gear readout follow the truck, the rev counter rises
+  as you pull away, and the two air-pressure needles drop a little each time
+  you brake or let the handbrake off and then build back up. Warning lamps
+  light for the handbrake, low air, headlights (night levels) and an
+  uncoupled trailer. The revs and air are for show and don't affect how the
+  truck drives. The dials are drawn by `src/render3d/cluster.ts` onto the
+  model's `dash_screen` face (UV-mapped, left to right as the driver sees it).
 - **The yard in 3D:** the floor is the 2D game's own top-down drawing used
   as a texture, so bay lines, numbers and hatching match the overhead view
   exactly. Buildings, dock doors (with number boards and traffic lights),
