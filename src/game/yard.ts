@@ -1,3 +1,5 @@
+import type { VehicleSpec } from '../config/vehicle.ts';
+
 /**
  * Runtime yard / level description (metres, degrees). Level JSON files
  * (src/levels/*.json) are expanded into this shape by src/levels/parse.ts.
@@ -49,7 +51,7 @@ export type Marking =
   | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; colour?: 'white' | 'yellow'; dashed?: boolean };
 
 export interface Spawn {
-  /** Rear-centre of the trailer. */
+  /** Rear-centre of the trailer (a rigid: of its body). */
   x: number;
   y: number;
   /** Trailer heading, degrees. */
@@ -107,6 +109,8 @@ export interface YardLayout {
    * `spawn`, before delivering it.
    */
   pickup?: { tractor: { x: number; y: number; heading: number } };
+  /** What the player drives on this level. */
+  vehicle: VehicleSpec;
 }
 
 /** Dock buffer geometry (bay frame: along = out of the bay, lateral = across). */

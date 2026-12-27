@@ -3,7 +3,6 @@
  * time / shunts / contacts and decides success or failure.
  */
 import { RULES } from '../config/rules.ts';
-import { TRAILER } from '../config/vehicle.ts';
 import { DEG, MPH_TO_MS, wrapAngle } from '../core/math.ts';
 import { obbFromFrame } from '../physics/geometry.ts';
 import { Artic, type DriveInput } from '../physics/artic.ts';
@@ -105,6 +104,7 @@ export class Session {
     this.yard = yard;
     const bay = yard.bays.find((b) => b.target) ?? yard.bays[0];
     this.bay = bay;
+    this.artic.setVehicle(yard.vehicle);
     this.reset();
   }
 
@@ -155,11 +155,12 @@ export class Session {
       hit: false,
       label: 'trailer',
     });
-    const bogieFront = -TRAILER.kingpinToBogie + TRAILER.axleSpacing * 1.5 + 0.5;
+    const T = this.artic.spec.trailer;
+    const bogieFront = -T.kingpinToBogie + T.axleSpacing * 1.5 + 0.5;
     this.ownTrailer = {
-      body: part(-(TRAILER.length - TRAILER.kingpinSetback), TRAILER.kingpinSetback, TRAILER.width / 2),
+      body: part(-(T.length - T.kingpinSetback), T.kingpinSetback, T.width / 2),
       legs: part(-2.55, -2.25, 1.0),
-      bogie: part(-(TRAILER.length - TRAILER.kingpinSetback), bogieFront, TRAILER.width / 2),
+      bogie: part(-(T.length - T.kingpinSetback), bogieFront, T.width / 2),
     };
   }
 
@@ -404,7 +405,7 @@ export class Session {
       this.succeed();
     } else if (!this.handbrakeJudged && this._started) {
       this.handbrakeJudged = true;
-      this.events.push({ type: 'message', text: bayProblem(this.bayCheck) });
+      this.events.push({ type: 'message', text: bayProblem(this.bayCheck, this.artic.spec.rear) });
     }
   }
 

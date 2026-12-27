@@ -2,6 +2,7 @@
  * Level JSON → runtime YardLayout. Kept free of browser/Vite APIs so the
  * level checker (scripts/check-levels.ts) can use it under Node too.
  */
+import { vehicleById, type VehicleId } from '../config/vehicle.ts';
 import { DEG } from '../core/math.ts';
 import type {
   Bay,
@@ -72,6 +73,8 @@ export interface LevelFile {
    * tractor drives away from under the trailer, ending at `tractor`.
    */
   pickup?: { tractor?: { x: number; y: number; heading: number }; driveOut?: DriveMove[] };
+  /** What the player drives (default: the curtainsider artic). */
+  vehicle?: VehicleId;
 }
 
 const POD_DEPTH = 2.4;
@@ -118,6 +121,8 @@ export function parseLevel(file: LevelFile, number: number): YardLayout {
   for (const b of bays) b.target = b === target;
 
   if (!(file.stars?.three && file.stars?.two)) throw new Error(`Level ${file.id}: missing star targets`);
+  const vehicle = vehicleById(file.vehicle);
+  if (file.pickup && vehicle.kind === 'rigid') throw new Error(`Level ${file.id}: a rigid has no trailer to pick up`);
 
   return {
     id: file.id,
@@ -134,6 +139,7 @@ export function parseLevel(file: LevelFile, number: number): YardLayout {
     stars: file.stars,
     conditions: file.conditions ?? {},
     tutorial: file.tutorial ?? [],
+    vehicle,
     pickup: file.pickup ? { tractor: file.pickup.tractor ?? { x: file.spawn.x, y: file.spawn.y, heading: file.spawn.heading } } : undefined,
   };
 }

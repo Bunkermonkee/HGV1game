@@ -1,0 +1,38 @@
+{
+  "id": "16-corner-shop",
+  "name": "Corner Shop",
+  "brief": "Something smaller: an 18-tonne rigid. No trailer to fold, so it goes where you point it – but the back end still swings out and the yard behind the shop is tiny.",
+  "vehicle": "rigid",
+  "width": 40,
+  "height": 30,
+  "buildings": [{ "x": 0, "y": 0, "w": 40, "h": 8 }],
+  "docks": [{ "x": 13.6, "y": 8, "along": 0, "heading": 90, "count": 4, "width": 3.6, "length": 11 }],
+  "targetBay": "3",
+  "obstacles": [
+    { "kind": "bollard", "x": 13.6, "y": 9.2 },
+    { "kind": "bollard", "x": 28, "y": 9.2 },
+    { "kind": "kerb", "x": 35, "y": 22, "length": 10, "width": 16 }
+  ],
+  "markings": [{ "kind": "text", "x": 6, "y": 26, "text": "DELIVERIES ONLY", "size": 1.2 }],
+  "spawn": { "x": 15.17, "y": 21.78, "heading": 174.7, "articulation": 0 },
+  "stars": { "three": { "shunts": 0, "time": 40 }, "two": { "shunts": 2, "time": 75 } },
+  "tutorial": [
+    {
+      "trigger": "start",
+      "text": "A rigid steers like a big car in reverse: turn the wheel the way you want the back to go. Hold {reverse} and swing it round onto Bay 3."
+    },
+    {
+      "trigger": "nearBay",
+      "text": "Nearly there. Straighten up and touch the buffers at walking pace – under 2 mph."
+    },
+    {
+      "trigger": "aligned",
+      "text": "All three checks are green. Stop and press {handbrake} to put the handbrake on."
+    }
+  ],
+  "driveOut": [
+    { "throttle": 1, "steer": 0, "dist": 2 },
+    { "throttle": 1, "steer": 1, "dist": 10 },
+    { "throttle": 1, "steer": 0, "dist": 4 }
+  ]
+}

@@ -5,7 +5,6 @@
  * the mirrors are fixed to the cab, the trailer swings out of one mirror and
  * into the other as the rig articulates.
  */
-import { TRACTOR } from '../config/vehicle.ts';
 import { theme } from '../config/theme.ts';
 import type { YardLayout } from '../game/yard.ts';
 import type { Artic } from '../physics/artic.ts';
@@ -101,8 +100,9 @@ export class Mirrors {
     const c = Math.cos(th);
     const sn = Math.sin(th);
     // Mirror head on the cab.
-    const lx = TRACTOR.wheelbase + TRACTOR.frontOverhang - 0.45;
-    const ly = side * (TRACTOR.width / 2 + TRACTOR.mirrorReach);
+    const t = artic.spec.tractor;
+    const lx = artic.cabFront - 0.45;
+    const ly = side * (t.width / 2 + t.mirrorReach);
     const mx = artic.x + c * lx - sn * ly;
     const my = artic.y + sn * lx + c * ly;
     const kx = w / LATERAL_SPAN;

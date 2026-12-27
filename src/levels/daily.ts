@@ -7,6 +7,7 @@
  * that drive-out ends becomes the spawn. If a candidate fails, the next
  * attempt is tried, so every day is guaranteed solvable.
  */
+import { DEFAULT_VEHICLE } from '../config/vehicle.ts';
 import type { DriveMove } from './parse.ts';
 import type { Bay, Building, Conditions, ObstacleDef, YardLayout } from '../game/yard.ts';
 import { runDriveOut } from './proof.ts';
@@ -175,6 +176,7 @@ function candidate(date: string, attempt: number, kind: Kind, turn: number): Can
     number: 0,
     name: `Daily Yard – ${dailyLabel(date)}`,
     brief: '',
+    vehicle: DEFAULT_VEHICLE,
     width,
     height: depth,
     buildings,

@@ -42,11 +42,11 @@ export function checkBay(artic: Artic, bay: Bay): BayCheck {
 }
 
 /** Plain-English reason the bay check failed, for the handbrake feedback. */
-export function bayProblem(c: BayCheck): string {
+export function bayProblem(c: BayCheck, rear: 'trailer' | 'body' = 'trailer'): string {
   if (!c.near) return "You're not on the bay yet";
   if (c.rearGap > 3) return `Not on the bay yet – ${c.rearGap.toFixed(0)} m to the buffers`;
   if (!c.gapOk) return c.rearGap > 0 ? `${c.rearGap.toFixed(1)} m off the buffers – back up a touch` : 'Too far back';
-  if (!c.angleOk) return `Trailer ${Math.abs(c.angleErr).toFixed(1)}° off straight – needs ±${RULES.bay.maxAngle}°`;
+  if (!c.angleOk) return `${rear === 'body' ? 'Body' : 'Trailer'} ${Math.abs(c.angleErr).toFixed(1)}° off straight – needs ±${RULES.bay.maxAngle}°`;
   if (!c.lateralOk) return `${Math.abs(c.lateral).toFixed(2)} m off centre – needs ±${RULES.bay.maxLateral} m`;
   return '';
 }

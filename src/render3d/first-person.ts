@@ -9,7 +9,7 @@
  */
 import { BRAND, brandLogo } from '../config/brand.ts';
 import { theme } from '../config/theme.ts';
-import { TRACTOR, TRAILER } from '../config/vehicle.ts';
+import { TRAILER, type VehicleSpec } from '../config/vehicle.ts';
 import { DEG } from '../core/math.ts';
 import type { Obstacle } from '../game/obstacles.ts';
 import type { Session } from '../game/session.ts';
@@ -46,16 +46,31 @@ export interface FirstPersonFrame {
 
 // ---- Vehicle geometry (metres, vehicle frames: +x forwards, +z right) ----------
 
-const CAB_FRONT = TRACTOR.wheelbase + TRACTOR.frontOverhang;
-const CAB_REAR = CAB_FRONT - TRACTOR.cabLength;
-const T_REAR = -(TRAILER.length - TRAILER.kingpinSetback);
-const T_FRONT = TRAILER.kingpinSetback;
-const MIRROR_X = CAB_FRONT - 0.45;
-const MIRROR_Z = TRACTOR.width / 2 + TRACTOR.mirrorReach;
 /** Driver's eye: right-hand seat, about 2.5 m up. */
-const EYE = { x: CAB_FRONT - 0.95, y: 2.55, z: 0.55 };
 const DECK = 1.3; // trailer floor height
-const BODY_TOP = 4.0;
+
+/**
+ * Where things are on this vehicle (cab frame for the eye and mirrors,
+ * kingpin frame for the body). Every cab is the same, so the eye and mirror
+ * heads sit at the same place relative to the front bumper.
+ */
+function layout(spec: VehicleSpec) {
+  const t = spec.tractor;
+  const T = spec.trailer;
+  const cabFront = t.wheelbase + t.frontOverhang;
+  return {
+    cabFront,
+    cabRear: cabFront - t.cabLength,
+    eye: { x: cabFront - 0.95, y: 2.55, z: 0.55 },
+    mirrorX: cabFront - 0.45,
+    mirrorZ: t.width / 2 + t.mirrorReach,
+    tRear: -(T.length - T.kingpinSetback),
+    tFront: T.kingpinSetback,
+    /** Floor and roof of the body, for the logo and the simple shapes. */
+    floor: spec.kind === 'rigid' ? 1.34 : DECK,
+    top: T.height,
+  };
+}
 
 const BUILDING_HEIGHT = 9;
 const POD_HEIGHT = 4.6;
@@ -154,9 +169,11 @@ export class FirstPerson {
     this.rollWheels(artic);
     this.updateCluster(session, f);
     const cab = frame(artic.x, 0, artic.y, artic.heading);
+    this.models.use(artic.spec);
+    const v = layout(artic.spec);
 
     // Driver's view.
-    const eye = transformPoint(cab, EYE.x, EYE.y, EYE.z);
+    const eye = transformPoint(cab, v.eye.x, v.eye.y, v.eye.z);
     const yaw = f.lookYaw;
     const pitch = -0.1 + Math.min(0, -Math.abs(yaw) * 0.08);
     const dir = transformDir(cab, Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch), Math.sin(yaw) * Math.cos(pitch));
@@ -174,7 +191,7 @@ export class FirstPerson {
       const mw = Math.round(m.w * dpr);
       const mh = Math.round(m.h * dpr);
       if (mw < 8 || mh < 8) continue;
-      const head = transformPoint(cab, MIRROR_X, 2.35, m.side * MIRROR_Z);
+      const head = transformPoint(cab, v.mirrorX, 2.35, m.side * v.mirrorZ);
       const out = 7 * DEG;
       const down = 5 * DEG;
       const look = transformDir(cab, -Math.cos(out), -Math.sin(down), m.side * Math.sin(out));
@@ -193,6 +210,7 @@ export class FirstPerson {
   private updateCluster(session: Session, f: FirstPersonFrame): void {
     if (!this.models.ready) return;
     const a = session.artic;
+    if (session.stepCount === 0) this.cluster.reset();
     const redrawn = this.cluster.update({
       dt: f.dt,
       speed: a.speed,
@@ -218,8 +236,8 @@ export class FirstPerson {
     // A big jump is a restart, not driving.
     if (!last || Math.hypot(now.x - last.x, now.y - last.y) > 3 || Math.hypot(now.ax - last.ax, now.ay - last.ay) > 3) return;
     const along = (dx: number, dy: number, h: number) => dx * Math.cos(h) + dy * Math.sin(h);
-    this.spinTractor -= along(now.x - last.x, now.y - last.y, artic.heading) / (TRACTOR.wheelDiameter / 2);
-    this.spinTrailer -= along(now.ax - last.ax, now.ay - last.ay, artic.trailerHeading) / (TRAILER.wheelDiameter / 2);
+    this.spinTractor -= along(now.x - last.x, now.y - last.y, artic.heading) / (artic.spec.tractor.wheelDiameter / 2);
+    this.spinTrailer -= along(now.ax - last.ax, now.ay - last.ay, artic.trailerHeading) / (artic.spec.trailer.wheelDiameter / 2);
   }
 
   // ---- Scene -------------------------------------------------------------------
@@ -298,7 +316,7 @@ export class FirstPerson {
           b.cy + Math.sin(b.angle) * (b.halfLength - TRAILER.kingpinSetback),
           b.angle,
         );
-        this.drawTrailer(kingpin, rgb(o.colour ?? '#6b6f76'), true, false, false);
+        this.drawTrailer(kingpin, rgb(o.colour ?? '#6b6f76'), true, false, false, false, undefined, null);
         break;
       }
       default:
@@ -367,6 +385,9 @@ export class FirstPerson {
     const g = this.g;
     const T = frame(artic.x, 0, artic.y, artic.heading);
     const cabColour = rgb(theme.cabColour);
+    const spec = artic.spec;
+    const TRACTOR = spec.tractor;
+    const { cabFront: CAB_FRONT, cabRear: CAB_REAR, mirrorX: MIRROR_X, mirrorZ: MIRROR_Z } = layout(spec);
     const hw = TRACTOR.width / 2;
     const kp = artic.kingpin;
     const K = frame(kp.x, 0, kp.y, artic.trailerHeading);
@@ -374,17 +395,22 @@ export class FirstPerson {
 
     if (this.models.ready) {
       this.models.drawTractor(T, { steer: artic.steer, spin: this.spinTractor, night, braking: artic.braking, reversing, driverView, cab: cabColour, dash: this.clusterTex });
-      this.drawTrailer(K, rgb(theme.trailerCurtain), !artic.coupled, artic.coupled && reversing, night, true, {
+      if (artic.rigid) {
+        this.drawTrailerLogo(K, spec);
+        return;
+      }
+      this.drawTrailer(K, rgb(theme.trailerCurtain), !artic.coupled, artic.coupled && reversing, night, spec.body !== 'lowloader', {
         braking: artic.coupled && artic.braking,
         spin: this.spinTrailer,
-      });
+      }, spec);
       return;
     }
 
     // Chassis, fuel tanks, fifth wheel.
-    g.draw(g.box, place(T, 1.9, 0.85, 0, 5.4, 0.45, 1.0), CHASSIS);
-    for (const s of [-1, 1]) g.draw(g.cylinder, place(T, 2.2, 0.7, s * 0.9, 0.55, 1.2, 0.55, Math.PI / 2, Math.PI / 2), STEEL);
-    g.draw(g.cylinder, place(T, TRACTOR.fifthWheelAhead, 1.12, 0, 1.4, 0.1, 1.4), BLACK);
+    const chassisRear = -TRACTOR.rearOverhang;
+    g.draw(g.box, place(T, (chassisRear + CAB_FRONT) / 2, 0.85, 0, CAB_FRONT - chassisRear, 0.45, 1.0), CHASSIS);
+    for (const s of [-1, 1]) g.draw(g.cylinder, place(T, TRACTOR.wheelbase * 0.55, 0.7, s * 0.9, 0.55, 1.2, 0.55, Math.PI / 2, Math.PI / 2), STEEL);
+    if (!artic.rigid) g.draw(g.cylinder, place(T, TRACTOR.fifthWheelAhead, 1.12, 0, 1.4, 0.1, 1.4), BLACK);
 
     if (!driverView) {
       // Cab body (from inside, the interior is drawn instead).
@@ -415,7 +441,8 @@ export class FirstPerson {
     }
 
     // The trailer sits on the fifth wheel, or stands on its legs waiting to be picked up.
-    this.drawTrailer(K, rgb(theme.trailerCurtain), !artic.coupled, artic.coupled && reversing, night, true);
+    // A rigid's box body is drawn the same way, without legs or wheels of its own.
+    this.drawTrailer(K, rgb(spec.body === 'curtain' ? theme.trailerCurtain : '#e8eaec'), !artic.coupled, artic.coupled && reversing, night, true, undefined, spec);
     if (!artic.coupled) {
       // Kingpin: the pin hanging under the trailer's front.
       g.draw(g.cylinder, place(K, 0, DECK - 0.25, 0, 0.12, 0.3, 0.12), STEEL);
@@ -423,8 +450,9 @@ export class FirstPerson {
   }
 
   /**
-   * Curtainsider in its kingpin frame. `parked`: landing legs down.
-   * `reversing`: reversing lamps lit.
+   * The player's trailer (`spec`), or a parked curtainsider (`spec` null), in
+   * its kingpin frame. `parked`: landing legs down. `reversing`: reversing
+   * lamps lit.
    */
   private drawTrailer(
     K: Mat4,
@@ -434,67 +462,75 @@ export class FirstPerson {
     night: boolean,
     logo = false,
     moving: { braking: boolean; spin: number } = { braking: false, spin: 0 },
+    spec: VehicleSpec | null = null,
   ): void {
     const g = this.g;
-    const len = TRAILER.length;
+    const TRAILER_ = spec?.trailer ?? TRAILER;
+    const { tRear: T_REAR, tFront: T_FRONT, floor, top } = spec ? layout(spec) : { tRear: -(TRAILER.length - TRAILER.kingpinSetback), tFront: TRAILER.kingpinSetback, floor: DECK, top: 4.0 };
+    const len = TRAILER_.length;
     const mid = (T_REAR + T_FRONT) / 2;
-    const hw = TRAILER.width / 2;
-    const bodyH = BODY_TOP - DECK;
+    const hw = TRAILER_.width / 2;
+    const bodyH = top - floor;
+    const rigid = spec?.kind === 'rigid';
     if (this.models.ready) {
-      this.models.drawTrailer(K, { spin: moving.spin, legsUp: !parked, curtain, roof: rgb(theme.trailerRoof), night, braking: moving.braking, reversing });
-      if (logo) this.drawTrailerLogo(K);
+      this.models.drawTrailer(K, { spin: moving.spin, legsUp: !parked, curtain, roof: rgb(theme.trailerRoof), night, braking: moving.braking, reversing }, !spec);
+      if (logo) this.drawTrailerLogo(K, spec);
       return;
     }
-    g.draw(g.box, place(K, mid, DECK + bodyH / 2, 0, len, bodyH, TRAILER.width), curtain);
-    g.draw(g.box, place(K, mid, BODY_TOP + 0.03, 0, len, 0.06, TRAILER.width), rgb(theme.trailerRoof));
-    g.draw(g.box, place(K, mid, DECK - 0.1, 0, len, 0.2, TRAILER.width), [0.35, 0.36, 0.38, 1]);
+    const DECK_ = floor;
+    const BODY_TOP = top;
+    g.draw(g.box, place(K, mid, DECK_ + bodyH / 2, 0, len, bodyH, TRAILER_.width), curtain);
+    g.draw(g.box, place(K, mid, BODY_TOP + 0.03, 0, len, 0.06, TRAILER_.width), rgb(theme.trailerRoof));
+    g.draw(g.box, place(K, mid, DECK_ - 0.1, 0, len, 0.2, TRAILER_.width), [0.35, 0.36, 0.38, 1]);
     // Curtain straps: a few vertical lines each side.
     for (let x = T_REAR + 0.9; x < T_FRONT - 0.5; x += 1.1) {
-      for (const s of [-1, 1]) g.draw(g.box, place(K, x, DECK + bodyH / 2, s * (hw + 0.004), 0.05, bodyH - 0.1, 0.01), [0.3, 0.3, 0.3, 1]);
+      for (const s of [-1, 1]) g.draw(g.box, place(K, x, DECK_ + bodyH / 2, s * (hw + 0.004), 0.05, bodyH - 0.1, 0.01), [0.3, 0.3, 0.3, 1]);
     }
     // Amber side marker lamps along the bottom rail (they're what you see of it at night).
     for (let x = T_REAR + 1; x < T_FRONT - 1; x += 2.6) {
-      for (const s of [-1, 1]) g.draw(g.box, place(K, x, DECK - 0.12, s * (hw + 0.01), 0.1, 0.06, 0.02), [1, 0.6, 0.1, 1], { emissive: night ? 3 : 0.4 });
+      for (const s of [-1, 1]) g.draw(g.box, place(K, x, DECK_ - 0.12, s * (hw + 0.01), 0.1, 0.06, 0.02), [1, 0.6, 0.1, 1], { emissive: night ? 3 : 0.4 });
     }
     // Rear doors and lamps.
-    g.draw(g.box, place(K, T_REAR - 0.02, DECK + bodyH / 2, 0, 0.04, bodyH, TRAILER.width), [0.8, 0.82, 0.84, 1]);
-    g.draw(g.box, place(K, T_REAR - 0.03, DECK + bodyH / 2, 0, 0.04, bodyH, 0.04), [0.5, 0.52, 0.55, 1]);
-    g.draw(g.box, place(K, T_REAR + 0.3, 0.55, 0, 0.1, 0.12, TRAILER.width - 0.3), STEEL);
+    g.draw(g.box, place(K, T_REAR - 0.02, DECK_ + bodyH / 2, 0, 0.04, bodyH, TRAILER_.width), [0.8, 0.82, 0.84, 1]);
+    g.draw(g.box, place(K, T_REAR - 0.03, DECK_ + bodyH / 2, 0, 0.04, bodyH, 0.04), [0.5, 0.52, 0.55, 1]);
+    g.draw(g.box, place(K, T_REAR + 0.3, 0.55, 0, 0.1, 0.12, TRAILER_.width - 0.3), STEEL);
     for (const s of [-1, 1]) {
       g.draw(g.box, place(K, T_REAR - 0.05, 1.0, s * 1.0, 0.04, 0.16, 0.34), [1, 0.1, 0.08, 1], { emissive: night ? 1.2 : 0.3 });
       g.draw(g.box, place(K, T_REAR - 0.05, 1.0, s * 0.72, 0.04, 0.12, 0.14), [1, 1, 0.95, 1], { emissive: reversing ? 2.2 : 0 });
     }
     // Chassis rails and the tri-axle bogie.
-    g.draw(g.box, place(K, mid, DECK - 0.35, 0, len - 1, 0.3, 1.0), CHASSIS);
-    const r = TRAILER.wheelDiameter / 2;
-    const tw = TRAILER.track / 2;
-    for (let i = 0; i < TRAILER.axleCount; i++) {
-      const x = -TRAILER.kingpinToBogie + (i - (TRAILER.axleCount - 1) / 2) * TRAILER.axleSpacing;
+    g.draw(g.box, place(K, mid, DECK_ - 0.35, 0, len - 1, 0.3, 1.0), CHASSIS);
+    const r = TRAILER_.wheelDiameter / 2;
+    const tw = TRAILER_.track / 2;
+    for (let i = 0; i < TRAILER_.axleCount; i++) {
+      const x = -TRAILER_.kingpinToBogie + (i - (TRAILER_.axleCount - 1) / 2) * TRAILER_.axleSpacing;
       for (const s of [-1, 1]) {
-        g.draw(g.cylinder, place(K, x, r, s * tw, r * 2, TRAILER.wheelWidth, r * 2, 0, Math.PI / 2), TYRE);
-        g.draw(g.cylinder, place(K, x, r, s * (tw + TRAILER.wheelWidth / 2 + 0.005), r, 0.01, r, 0, Math.PI / 2), STEEL);
+        g.draw(g.cylinder, place(K, x, r, s * tw, r * 2, TRAILER_.wheelWidth, r * 2, 0, Math.PI / 2), TYRE);
+        g.draw(g.cylinder, place(K, x, r, s * (tw + TRAILER_.wheelWidth / 2 + 0.005), r, 0.01, r, 0, Math.PI / 2), STEEL);
       }
     }
     // Landing legs behind the kingpin (down to the ground when parked).
-    for (const s of [-1, 1]) {
-      const legH = parked ? DECK : 0.7;
-      g.draw(g.box, place(K, -2.4, DECK - legH / 2, s * 1.0, 0.12, legH, 0.12), STEEL);
+    for (const s of rigid ? [] : [-1, 1]) {
+      const legH = parked ? DECK_ : 0.7;
+      g.draw(g.box, place(K, -2.4, DECK_ - legH / 2, s * 1.0, 0.12, legH, 0.12), STEEL);
     }
-    if (parked) g.draw(g.box, place(K, T_FRONT - 0.1, DECK + bodyH / 2, 0, 0.2, bodyH, TRAILER.width), curtain);
-    if (logo) this.drawTrailerLogo(K);
+    if (parked) g.draw(g.box, place(K, T_FRONT - 0.1, DECK_ + bodyH / 2, 0, 0.2, bodyH, TRAILER_.width), curtain);
+    if (logo) this.drawTrailerLogo(K, spec);
   }
 
-  /** The station logo on both curtains. */
-  private drawTrailerLogo(K: Mat4): void {
+  /** The station logo on both sides of the trailer, or of a rigid's box. */
+  private drawTrailerLogo(K: Mat4, spec: VehicleSpec | null = null): void {
     if (!this.logo) return;
     const g = this.g;
-    const mid = (T_REAR + T_FRONT) / 2;
-    const hw = TRAILER.width / 2;
-    const bodyH = BODY_TOP - DECK;
-    const w = Math.min(6, TRAILER.length * 0.4);
+    const T = spec?.trailer ?? TRAILER;
+    const { tRear, tFront, floor, top } = spec ? layout(spec) : { tRear: -(TRAILER.length - TRAILER.kingpinSetback), tFront: TRAILER.kingpinSetback, floor: DECK, top: 4.0 };
+    const mid = (tRear + tFront) / 2;
+    const hw = T.width / 2;
+    const bodyH = top - floor;
+    const w = Math.min(6, T.length * 0.55, bodyH * 0.8 * this.logoAspect);
     const h = w / this.logoAspect;
     for (const s of [-1, 1]) {
-      g.draw(g.quad, place(K, mid + 1, DECK + bodyH * 0.55, s * (hw + 0.02), w, h, 1, s > 0 ? 0 : Math.PI), [1, 1, 1, 1], { texture: this.logo });
+      g.draw(g.quad, place(K, mid + (spec?.kind === 'rigid' ? 0 : 1), floor + bodyH * 0.55, s * (hw + 0.045), w, h, 1, s > 0 ? 0 : Math.PI), [1, 1, 1, 1], { texture: this.logo });
     }
   }
 
@@ -502,6 +538,8 @@ export class FirstPerson {
   private drawCabInterior(artic: Artic): void {
     const g = this.g;
     const T = frame(artic.x, 0, artic.y, artic.heading);
+    const TRACTOR = artic.spec.tractor;
+    const { cabFront: CAB_FRONT, cabRear: CAB_REAR, eye: EYE } = layout(artic.spec);
     const hw = TRACTOR.width / 2 - 0.05;
     const glassX = CAB_FRONT - 0.12;
     // Dashboard, sloping away towards the screen.
@@ -533,6 +571,7 @@ function environment(yard: YardLayout, artic: Artic, session: Session): Environm
   const K = frame(kp.x, 0, kp.y, artic.trailerHeading);
   const fwd = transformDir(T, 1, -0.12, 0);
   const back = transformDir(K, -1, -0.15, 0);
+  const { cabFront: CAB_FRONT, tRear: T_REAR } = layout(artic.spec);
   const norm = (v: [number, number, number]): [number, number, number] => {
     const l = Math.hypot(v[0], v[1], v[2]) || 1;
     return [v[0] / l, v[1] / l, v[2] / l];

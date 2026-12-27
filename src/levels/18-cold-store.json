@@ -1,0 +1,25 @@
+{
+  "id": "18-cold-store",
+  "name": "Cold Store",
+  "brief": "Back on the artic, with a fridge trailer this time. Night shift at the cold store, and the bays either side are full.",
+  "vehicle": "fridge",
+  "width": 90,
+  "height": 50,
+  "buildings": [{ "x": 0, "y": 0, "w": 90, "h": 8 }],
+  "docks": [{ "x": 20, "y": 8, "along": 0, "heading": 90, "count": 10 }],
+  "targetBay": "5",
+  "obstacles": [
+    { "kind": "trailer-in-bay", "bay": "4", "colour": "#e4e7ea" },
+    { "kind": "trailer-in-bay", "bay": "6", "colour": "#e4e7ea" },
+    { "kind": "trailer-in-bay", "bay": "9", "colour": "#e4e7ea" }
+  ],
+  "markings": [{ "kind": "text", "x": 78, "y": 44, "text": "CHILLED", "size": 1.6 }],
+  "conditions": { "night": true },
+  "spawn": { "x": 26.55, "y": 32.49, "heading": 185.9, "articulation": 9 },
+  "stars": { "three": { "shunts": 0, "time": 60 }, "two": { "shunts": 2, "time": 110 } },
+  "driveOut": [
+    { "throttle": 1, "steer": 0, "dist": 6 },
+    { "throttle": 1, "steer": 0.8, "dist": 13 },
+    { "throttle": 1, "steer": 0, "dist": 14 }
+  ]
+}

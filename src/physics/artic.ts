@@ -18,11 +18,15 @@
  * unstable equilibrium, which is exactly why the trailer swings the opposite
  * way to the steering and has to be "caught" – just like the real thing.
  *
+ * Rigid: the same model with the body bolted to the chassis – the "trailer"
+ * is the body, its "kingpin" the rear axle, and its heading always equals
+ * the cab's, so it never articulates.
+ *
  * Uncoupled ("bobtail"): the tractor drives alone and the trailer stands on
  * its landing legs with its kingpin at `kingpin`; `trailerHeading` is then
  * the parked trailer's heading and doesn't change.
  */
-import { ARTICULATION, SPEED, STEERING, TRACTOR, TRAILER } from '../config/vehicle.ts';
+import { ARTICULATION, DEFAULT_VEHICLE, SPEED, STEERING, type VehicleSpec } from '../config/vehicle.ts';
 import { DEG, MPH_TO_MS, approach, clamp, wrapAngle, type Vec2 } from '../core/math.ts';
 import { obbFromFrame, type OBB } from './geometry.ts';
 
@@ -62,14 +66,13 @@ export interface ArticSnapshot {
   coupled?: boolean;
 }
 
-const L1 = TRACTOR.wheelbase;
-const A = TRACTOR.fifthWheelAhead;
-const L2 = TRAILER.kingpinToBogie;
 const MAX_STEER = STEERING.maxAngle * DEG;
 const V_FWD = SPEED.maxForwardMph * MPH_TO_MS;
 const V_REV = SPEED.maxReverseMph * MPH_TO_MS;
 
 export class Artic {
+  /** The vehicle's dimensions; set by the level (see setVehicle). */
+  spec: VehicleSpec = DEFAULT_VEHICLE;
   /** Tractor rear-axle centre. */
   x = 0;
   y = 0;
@@ -97,7 +100,16 @@ export class Artic {
 
   private events: ArticEvent[] = [];
 
+  setVehicle(spec: VehicleSpec): void {
+    this.spec = spec;
+  }
+
+  get rigid(): boolean {
+    return this.spec.kind === 'rigid';
+  }
+
   reset(x: number, y: number, heading: number, articulationDeg = 0): void {
+    if (this.rigid) articulationDeg = 0;
     this.x = x;
     this.y = y;
     this.heading = heading;
@@ -134,7 +146,9 @@ export class Artic {
    * spawns, which are easier to author from the trailer's position.
    */
   resetFromTrailerRear(rx: number, ry: number, trailerHeading: number, articulationDeg = 0): void {
-    const toKingpin = TRAILER.length - TRAILER.kingpinSetback;
+    const T = this.spec.trailer;
+    const A = this.spec.tractor.fifthWheelAhead;
+    const toKingpin = T.length - T.kingpinSetback;
     const kx = rx + Math.cos(trailerHeading) * toKingpin;
     const ky = ry + Math.sin(trailerHeading) * toKingpin;
     const heading = trailerHeading + articulationDeg * DEG;
@@ -187,7 +201,7 @@ export class Artic {
     this.updateSteering(dt, input);
     this.updateSpeed(dt, input);
     this.integrate(dt);
-    if (!this.coupled) return;
+    if (!this.coupled || this.rigid) return;
 
     const phi = this.articulation;
     // A jackknife only counts when reversing: pulling forward on full lock can
@@ -203,7 +217,7 @@ export class Artic {
 
   /** Articulated past the jackknife angle (only allowed while going forwards). */
   get overArticulated(): boolean {
-    return this.coupled && Math.abs(this.articulation) > ARTICULATION.jackknifeAngle * DEG;
+    return this.coupled && !this.rigid && Math.abs(this.articulation) > ARTICULATION.jackknifeAngle * DEG;
   }
 
   private updateSteering(dt: number, input: DriveInput): void {
@@ -261,21 +275,25 @@ export class Artic {
     const v = this.speed;
     const theta = this.heading;
     const phi = theta - this.trailerHeading;
+    const L1 = this.spec.tractor.wheelbase;
+    const A = this.spec.tractor.fifthWheelAhead;
+    const L2 = this.spec.trailer.kingpinToBogie;
     const yawRate = (v * Math.tan(this.steer)) / L1;
-    const trailerYawRate = this.coupled ? (v * Math.sin(phi) + A * yawRate * Math.cos(phi)) / L2 : 0;
+    const trailerYawRate = this.coupled && !this.rigid ? (v * Math.sin(phi) + A * yawRate * Math.cos(phi)) / L2 : 0;
 
     // Midpoint heading for the translation keeps arcs accurate at any step size.
     const midTheta = theta + yawRate * dt * 0.5;
     this.x += v * Math.cos(midTheta) * dt;
     this.y += v * Math.sin(midTheta) * dt;
     this.heading = wrapAngle(theta + yawRate * dt);
-    this.trailerHeading = wrapAngle(this.trailerHeading + trailerYawRate * dt);
+    this.trailerHeading = this.rigid ? this.heading : wrapAngle(this.trailerHeading + trailerYawRate * dt);
   }
 
   // ---- Derived geometry -------------------------------------------------
 
   /** Fifth wheel / kingpin position. */
   get hitch(): Vec2 {
+    const A = this.spec.tractor.fifthWheelAhead;
     return {
       x: this.x + Math.cos(this.heading) * A,
       y: this.y + Math.sin(this.heading) * A,
@@ -283,6 +301,7 @@ export class Artic {
   }
 
   get frontAxle(): Vec2 {
+    const L1 = this.spec.tractor.wheelbase;
     return {
       x: this.x + Math.cos(this.heading) * L1,
       y: this.y + Math.sin(this.heading) * L1,
@@ -297,6 +316,7 @@ export class Artic {
   /** Centre of the trailer bogie (the trailer's effective pivot). */
   get trailerAxle(): Vec2 {
     const h = this.kingpin;
+    const L2 = this.spec.trailer.kingpinToBogie;
     return {
       x: h.x - Math.cos(this.trailerHeading) * L2,
       y: h.y - Math.sin(this.trailerHeading) * L2,
@@ -306,46 +326,50 @@ export class Artic {
   /** Centre of the trailer's rear edge. */
   get trailerRear(): Vec2 {
     const h = this.kingpin;
-    const d = TRAILER.length - TRAILER.kingpinSetback;
+    const d = this.spec.trailer.length - this.spec.trailer.kingpinSetback;
     return {
       x: h.x - Math.cos(this.trailerHeading) * d,
       y: h.y - Math.sin(this.trailerHeading) * d,
     };
   }
 
+  /** Front bumper, metres ahead of the rear axle. */
+  get cabFront(): number {
+    const t = this.spec.tractor;
+    return t.wheelbase + t.frontOverhang;
+  }
+
+  /**
+   * The tractor unit. On a rigid it's only the cab: the chassis behind it
+   * is under the body, which is the "trailer" box.
+   */
   get tractorBox(): OBB {
-    return obbFromFrame(
-      this,
-      this.heading,
-      -TRACTOR.rearOverhang,
-      L1 + TRACTOR.frontOverhang,
-      TRACTOR.width / 2,
-    );
+    const t = this.spec.tractor;
+    const rear = this.rigid ? this.cabFront - t.cabLength : -t.rearOverhang;
+    return obbFromFrame(this, this.heading, rear, this.cabFront, t.width / 2);
   }
 
   /** The cab: the part of the tractor that stands as high as the trailer body. */
   get cabBox(): OBB {
-    return obbFromFrame(this, this.heading, L1 + TRACTOR.frontOverhang - TRACTOR.cabLength, L1 + TRACTOR.frontOverhang, TRACTOR.width / 2);
+    const t = this.spec.tractor;
+    return obbFromFrame(this, this.heading, this.cabFront - t.cabLength, this.cabFront, t.width / 2);
   }
 
   /** Chassis behind the cab: low enough to go under a trailer's front. */
   get chassisBox(): OBB {
-    return obbFromFrame(this, this.heading, -TRACTOR.rearOverhang, L1 + TRACTOR.frontOverhang - TRACTOR.cabLength, TRACTOR.width / 2);
+    const t = this.spec.tractor;
+    return obbFromFrame(this, this.heading, -t.rearOverhang, this.cabFront - t.cabLength, t.width / 2);
   }
 
+  /** The trailer, or a rigid's body. */
   get trailerBox(): OBB {
-    return obbFromFrame(
-      this.kingpin,
-      this.trailerHeading,
-      -(TRAILER.length - TRAILER.kingpinSetback),
-      TRAILER.kingpinSetback,
-      TRAILER.width / 2,
-    );
+    const T = this.spec.trailer;
+    return obbFromFrame(this.kingpin, this.trailerHeading, -(T.length - T.kingpinSetback), T.kingpinSetback, T.width / 2);
   }
 
   /** Current turning radius of the tractor rear axle (Infinity when straight). */
   get turningRadius(): number {
     const t = Math.tan(this.steer);
-    return Math.abs(t) < 1e-6 ? Infinity : L1 / Math.abs(t);
+    return Math.abs(t) < 1e-6 ? Infinity : this.spec.tractor.wheelbase / Math.abs(t);
   }
 }

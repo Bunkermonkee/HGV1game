@@ -68,6 +68,18 @@ export function drawHud(ctx: CanvasRenderingContext2D, artic: Artic, viewW: numb
   }
 
   const gx = compact ? 186 : 276;
+  if (artic.rigid) {
+    // Nothing to fold: show the rigid's outline instead of the hitch gauge.
+    ctx.fillStyle = '#b7bec9';
+    ctx.fillRect(gx - 9, 18, 18, 11);
+    ctx.fillStyle = '#e6e9ee';
+    ctx.fillRect(gx - 10, 31, 20, 44);
+    ctx.font = `600 11px ${theme.uiFont}`;
+    ctx.fillStyle = '#b7bec9';
+    ctx.fillText('RIGID', gx, 92);
+    ctx.restore();
+    return top + 110 * s;
+  }
   if (artic.coupled) {
     drawArticulationGauge(ctx, gx, 50, artic.articulation);
   } else {

@@ -1,11 +1,15 @@
 /**
- * The tractor and trailer models made in Blender (art/build_tractor.py,
- * art/build_trailer.py), drawn in the first-person view. Parts are found by
- * name: wheels steer and roll, the trailer's landing legs wind up once it's
- * coupled, and lamps light up from their material names. Until the models
- * have loaded (or if they can't be), `ready` is false and the caller draws
- * its simple shapes instead.
+ * The vehicle models made in Blender (art/build_*.py), drawn in the
+ * first-person view. Parts are found by name: wheels steer and roll, the
+ * trailer's landing legs wind up once it's coupled, and lamps light up from
+ * their material names. Only the models a level needs are fetched (once
+ * each). Until they have loaded (or if they can't be), `ready` is false and
+ * the caller draws its simple shapes instead.
  */
+import type { VehicleSpec } from '../config/vehicle.ts';
+import fridgeUrl from '../assets/models/fridge.glb?url';
+import lowloaderUrl from '../assets/models/lowloader.glb?url';
+import rigidUrl from '../assets/models/rigid.glb?url';
 import tractorUrl from '../assets/models/tractor.glb?url';
 import trailerUrl from '../assets/models/trailer.glb?url';
 import type { GL, Mesh, RGBA } from './gl.ts';
@@ -46,34 +50,61 @@ export interface TrailerLook extends Lamps {
   roof: RGBA;
 }
 
+const URLS = { tractor: tractorUrl, rigid: rigidUrl, trailer: trailerUrl, fridge: fridgeUrl, lowloader: lowloaderUrl };
+type ModelName = keyof typeof URLS;
+
+/** Which models draw a vehicle: the cab unit, and its trailer (none on a rigid). */
+function modelsFor(spec: VehicleSpec): { cab: ModelName; trailer: ModelName | null } {
+  if (spec.kind === 'rigid') return { cab: 'rigid', trailer: null };
+  return { cab: 'tractor', trailer: spec.body === 'fridge' ? 'fridge' : spec.body === 'lowloader' ? 'lowloader' : 'trailer' };
+}
+
 export class VehicleModels {
+  private loaded = new Map<ModelName, Part[] | 'loading' | 'failed'>();
   private tractor: Part[] | null = null;
   private trailer: Part[] | null = null;
+  /** Parked trailers in the yard are always curtainsiders. */
+  private parked: Part[] | null = null;
+  private wanted: { cab: ModelName; trailer: ModelName | null } = { cab: 'tractor', trailer: 'trailer' };
   /** Glass waits for the transparent pass at the end of each view. */
   private glass: { mesh: Mesh; model: Mat4; colour: RGBA }[] = [];
 
-  constructor(private g: GL) {
-    void this.load();
+  constructor(private g: GL) {}
+
+  /** Choose the vehicle to draw; fetches its models the first time they're needed. */
+  use(spec: VehicleSpec): void {
+    const w = modelsFor(spec);
+    if (w.cab === this.wanted.cab && w.trailer === this.wanted.trailer && this.loaded.has(w.cab)) return;
+    this.wanted = w;
+    for (const n of [w.cab, w.trailer, 'trailer' as const]) if (n && !this.loaded.has(n)) void this.load(n);
+    this.pick();
   }
 
   get ready(): boolean {
-    return !!(this.tractor && this.trailer);
+    return !!(this.tractor && (this.trailer || !this.wanted.trailer) && this.parked);
   }
 
-  private async load(): Promise<void> {
+  private pick(): void {
+    const get = (n: ModelName | null) => {
+      const m = n ? this.loaded.get(n) : undefined;
+      return Array.isArray(m) ? m : null;
+    };
+    this.tractor = get(this.wanted.cab);
+    this.trailer = get(this.wanted.trailer);
+    this.parked = get('trailer');
+  }
+
+  private async load(name: ModelName): Promise<void> {
+    this.loaded.set(name, 'loading');
     try {
-      const [a, b] = await Promise.all(
-        [tractorUrl, trailerUrl].map(async (url) => {
-          const r = await fetch(url);
-          if (!r.ok) throw new Error(`${url}: ${r.status}`);
-          return r.arrayBuffer();
-        }),
-      );
-      this.tractor = this.upload(a);
-      this.trailer = this.upload(b);
+      const r = await fetch(URLS[name]);
+      if (!r.ok) throw new Error(`${URLS[name]}: ${r.status}`);
+      this.loaded.set(name, this.upload(await r.arrayBuffer()));
     } catch (e) {
-      console.warn('Vehicle models unavailable – using simple shapes', e);
+      this.loaded.set(name, 'failed');
+      console.warn(`Vehicle model "${name}" unavailable – using simple shapes`, e);
     }
+    this.pick();
   }
 
   private upload(buf: ArrayBuffer): Part[] {
@@ -102,16 +133,18 @@ export class VehicleModels {
     }
   }
 
-  /** Trailer in its kingpin frame K. */
-  drawTrailer(K: Mat4, look: TrailerLook): void {
-    if (!this.trailer) return;
-    for (const part of this.trailer) {
+  /** The player's trailer (or a parked curtainsider: `parked`) in its kingpin frame K. */
+  drawTrailer(K: Mat4, look: TrailerLook, parked = false): void {
+    const parts = parked ? this.parked : this.trailer;
+    if (!parts) return;
+    for (const part of parts) {
       let local = part.matrix;
       if (part.name.startsWith('wheel_')) local = multiply(turn(part.origin, 0, look.spin), part.matrix);
       else if (part.travel && look.legsUp) local = multiply(lift(part.travel), part.matrix);
       this.drawPart(part, multiply(K, local), (m, c) => {
         if (m === 'curtain') return { colour: look.curtain };
         if (m === 'trailer_roof') return { colour: look.roof };
+        if (m === 'glass') return 'glass';
         return lamp(m, c, look);
       });
     }

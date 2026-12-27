@@ -6,7 +6,7 @@
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RULES } from '../src/config/rules.ts';
-import { SPEED, TRACTOR, TRAILER } from '../src/config/vehicle.ts';
+import { SPEED } from '../src/config/vehicle.ts';
 import { DEG, MPH_TO_MS } from '../src/core/math.ts';
 import { BUFFER } from '../src/game/yard.ts';
 import { parseLevel, type LevelFile } from '../src/levels/parse.ts';
@@ -37,6 +37,7 @@ const meta = readdirSync(levelDir)
     if (level.pickup) {
       // Pick-up: the fifth wheel first has to reach the kingpin, plus the coupling-up pause.
       const h = level.spawn.heading * DEG;
+      const { tractor: TRACTOR, trailer: TRAILER } = level.vehicle;
       const toKingpin = TRAILER.length - TRAILER.kingpinSetback;
       const kx = level.spawn.x + Math.cos(h) * toKingpin;
       const ky = level.spawn.y + Math.sin(h) * toKingpin;

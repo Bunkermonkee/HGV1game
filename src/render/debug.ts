@@ -1,5 +1,5 @@
 /** Debug overlay: collision boxes, pivot points, wheel tracks and live numbers. */
-import { ARTICULATION, TRACTOR } from '../config/vehicle.ts';
+import { ARTICULATION } from '../config/vehicle.ts';
 import { DEG, MPH_TO_MS, type Vec2 } from '../core/math.ts';
 import { obbCorners, type OBB } from '../physics/geometry.ts';
 import type { Artic } from '../physics/artic.ts';
@@ -89,7 +89,7 @@ export class DebugOverlay {
       `tractor hdg  ${fmt(artic.heading / DEG, 1)}°`,
       `trailer hdg  ${fmt(artic.trailerHeading / DEG, 1)}°`,
       `rear axle    ${artic.x.toFixed(2)}, ${artic.y.toFixed(2)}`,
-      `wheelbase ${TRACTOR.wheelbase} m  5th wheel +${TRACTOR.fifthWheelAhead} m`,
+      `${artic.spec.id}: wheelbase ${artic.spec.tractor.wheelbase} m  5th wheel +${artic.spec.tractor.fifthWheelAhead} m`,
     ];
     ctx.save();
     ctx.font = '12px ui-monospace, Menlo, Consolas, monospace';

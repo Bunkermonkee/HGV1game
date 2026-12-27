@@ -3,7 +3,6 @@
  * fog) and then has the lights cut out of it, and is laid over the frame.
  * Works for any view (main camera or a mirror) via a `setWorld` callback.
  */
-import { TRACTOR, TRAILER } from '../config/vehicle.ts';
 import { DEG } from '../core/math.ts';
 import type { Conditions, YardLayout } from '../game/yard.ts';
 import type { Artic } from '../physics/artic.ts';
@@ -12,8 +11,6 @@ import type { Artic } from '../physics/artic.ts';
 export type SetWorld = (ctx: CanvasRenderingContext2D, k: number) => void;
 
 const LIGHTMAP_SCALE = 0.5;
-const CAB_FRONT = TRACTOR.wheelbase + TRACTOR.frontOverhang;
-const T_REAR = -(TRAILER.length - TRAILER.kingpinSetback);
 
 export function needsLightmap(c: Conditions): boolean {
   return !!c.night || !!c.visibility;
@@ -51,6 +48,9 @@ function local(ox: number, oy: number, heading: number, lx: number, ly: number):
 
 function cutNightLights(ctx: CanvasRenderingContext2D, yard: YardLayout, artic: Artic): void {
   const th = artic.heading;
+  const CAB_FRONT = artic.cabFront;
+  const TRAILER = artic.spec.trailer;
+  const T_REAR = -(TRAILER.length - TRAILER.kingpinSetback);
   // Headlights.
   for (const side of [-1, 1]) {
     const [hx, hy] = local(artic.x, artic.y, th, CAB_FRONT, side * 0.9);

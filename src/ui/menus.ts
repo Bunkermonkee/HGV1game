@@ -99,8 +99,11 @@ function starsMarkup(n: number): string {
   return [0, 1, 2].map((i) => `<span class="${i < n ? '' : 'off'}">★</span>`).join('');
 }
 
+const VEHICLE_TAGS: Record<string, string> = { fridge: 'Fridge', lowloader: 'Low loader', rigid: 'Rigid' };
+
 function tagsFor(level: YardLayout): string[] {
   const t: string[] = [];
+  if (level.vehicle.id !== 'curtainsider') t.push(VEHICLE_TAGS[level.vehicle.id]);
   if (level.pickup) t.push('Pick-up');
   if (level.conditions.night) t.push('Night');
   if (level.conditions.rain) t.push('Rain');

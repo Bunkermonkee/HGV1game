@@ -1,0 +1,31 @@
+{
+  "id": "19-plant-hire",
+  "name": "Plant Hire",
+  "brief": "A low loader with a digger on the back. The long neck and the bogie right at the back make it slow to answer the wheel, and it swings wide. There are no buffers here: stop on the line at the end of the bay.",
+  "vehicle": "lowloader",
+  "width": 100,
+  "height": 56,
+  "buildings": [{ "x": 0, "y": 0, "w": 100, "h": 6 }],
+  "bays": [
+    { "x": 30, "y": 9, "heading": 90, "width": 4.2, "length": 18, "label": "A", "target": false },
+    { "x": 36, "y": 9, "heading": 90, "width": 4.2, "length": 18, "label": "B", "target": false },
+    { "x": 42, "y": 9, "heading": 90, "width": 4.2, "length": 18, "label": "C", "target": true },
+    { "x": 48, "y": 9, "heading": 90, "width": 4.2, "length": 18, "label": "D", "target": false }
+  ],
+  "targetBay": "C",
+  "obstacles": [
+    { "kind": "kerb", "x": 50, "y": 7.5, "length": 60, "width": 1 },
+    { "kind": "trailer", "x": 36, "y": 8.6, "heading": 90, "colour": "#6b6f76" },
+    { "kind": "cone", "x": 54, "y": 12 },
+    { "kind": "cone", "x": 54, "y": 16 },
+    { "kind": "cone", "x": 54, "y": 20 }
+  ],
+  "markings": [{ "kind": "text", "x": 14, "y": 48, "text": "PLANT ONLY", "size": 1.6 }],
+  "spawn": { "x": 55.9, "y": 33.67, "heading": 349.2, "articulation": -11.7 },
+  "stars": { "three": { "shunts": 0, "time": 70 }, "two": { "shunts": 2, "time": 120 } },
+  "driveOut": [
+    { "throttle": 1, "steer": 0, "dist": 8 },
+    { "throttle": 1, "steer": -0.8, "dist": 14 },
+    { "throttle": 1, "steer": 0, "dist": 18 }
+  ]
+}

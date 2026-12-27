@@ -105,6 +105,11 @@ reloads.
 | 13 | Night Collection | Pick-up by the fence in the dark, then sight side |
 | 14 | Wet Collection | Pick-up in the rain and fog, then blind side |
 | 15 | Monday Collection | Cramped pick-up, then blind side with a shunt |
+| 16 | Corner Shop | **Rigid:** an 18-tonne box rigid into a tiny shop yard |
+| 17 | Market Street | Rigid, in the rain, blind side off a narrow service road |
+| 18 | Cold Store | **Fridge trailer**, at night, between full bays |
+| 19 | Plant Hire | **Low loader** with a digger: slow to answer, swings wide, no buffers |
+| 20 | Site Compound | Low loader into a coned-off building site in the rain |
 
 Levels unlock one at a time; stars and best times are saved per level.
 For testing, add `#unlock-all` (or `#unlockall`) to the end of the URL to
@@ -124,6 +129,9 @@ rebuild; no code changes are needed. The main fields:
   of the bay (90 = south); `along` is the direction the row runs. For angled
   (sawtooth) docks, set `pods: true` so each bay gets its own dock block.
 - `targetBay` – the label of the bay to reverse onto.
+- `vehicle` – what the player drives: `curtainsider` (the default),
+  `fridge`, `lowloader` or `rigid` (see [Vehicles](#vehicles-srcconfigvehiclets)).
+  Pick-up levels need an artic.
 - `obstacles` – `cone`, `bollard`, `trailer` (x, y = rear centre + heading),
   `trailer-in-bay` (bay label), `wall`/`kerb` (centre, length, width, angle).
 - `markings` – painted `text`, `hatch` boxes and `line`s (decoration).
@@ -152,6 +160,28 @@ fails the level if anything is touched. The vehicle model is
 time-reversible, so a clean drive-out proves the reverse-in exists, and
 `--write` puts the truck where the drive-out ends. It also prints the
 route length and shunts as a guide for star targets. (Needs Node 22.6+.)
+
+## Vehicles (`src/config/vehicle.ts`)
+
+Each level sets its vehicle; the level card shows a tag (Rigid, Fridge,
+Low loader) and the leaderboards stay per level, as before. Every size is in
+`VEHICLES`, and the physics, collisions, bay check, overhead drawings,
+mirrors and first-person view all read them from there.
+
+| Vehicle | Size | How it drives |
+|---|---|---|
+| Curtainsider artic | 4x2 tractor (3.8 m wheelbase) + 13.6 m tri-axle trailer, bogie 7.7 m behind the kingpin | The original |
+| Fridge artic | Same trailer as a box, with the fridge unit on the front wall | As the curtainsider |
+| Low loader | Same tractor + 14.6 m step-frame trailer on small wheels, bogie 10 m behind the kingpin, a digger on the deck | Slower to answer the wheel, and swings wider: easier to hold straight, harder to get round a corner |
+| 18-tonne rigid | Same cab on a 5.0 m wheelbase, 6.7 m box body over the back axle (9.15 m overall) | No articulation: turn the wheel the way you want the back to go. The HUD shows RIGID instead of the trailer gauge |
+
+A rigid uses the same physics with the body bolted to the chassis: the
+"trailer" is the body, its "kingpin" is the rear axle, and its heading
+always equals the cab's. So the bay check, the buffers and the drive-out
+proof work unchanged, measured from the back of the body.
+
+To add a vehicle: add it to `VEHICLES`, a top-down drawing in
+`src/render/draw-vehicle.ts` (`drawBody`), and a Blender model (below).
 
 ## Picking up a trailer (levels 11–15)
 
@@ -232,15 +262,18 @@ After **Play** (or **Daily Yard**) the player picks **Overhead View** or
 
 ## 3D models (`art/`)
 
-The tractor and trailer are built by Python scripts that run in Blender, so
+The vehicles are built by Python scripts that run in Blender, so
 every size comes straight from `src/config/vehicle.ts` and the model sits
 exactly where the physics thinks the truck is.
 
 | File | What it is |
 |---|---|
 | `art/build_tractor.py`, `art/build_trailer.py` | Build each model from scratch, save the `.blend` and export the `.glb` |
-| `art/ym_blender.py` | Helpers both scripts share |
-| `art/tractor.blend`, `art/trailer.blend` | The models, to open and look round in Blender |
+| `art/build_rigid.py` | The rigid: the tractor's cab and interior, moved forward onto a 5.0 m chassis, with a box body |
+| `art/build_fridge.py` | The fridge trailer: the curtainsider with box sides and a fridge unit |
+| `art/build_lowloader.py` | The low loader and the digger on it (it reuses the trailer's bogie, wheels and lamps) |
+| `art/ym_blender.py` | Helpers all the scripts share |
+| `art/*.blend` | The models, to open and look round in Blender |
 | `src/assets/models/*.glb` | What the game loads (bundled with a hashed name, so browsers pick up changes) |
 | `art/previews/*.jpg` | Renders, including the coupled rig and the offside mirror's view |
 
@@ -265,6 +298,8 @@ lamps by material name:
 
 - `wheel_front_L/R` steer and roll about their own origin; every other
   `wheel_*` rolls.
+- Only the models a level needs are downloaded, the first time they're needed.
+  Parked trailers in the yard are always the curtainsider model.
 - `landing_foot_L/R` carry a `travel` custom property: how far they wind up
   once coupled.
 - Materials: `cab_paint` takes the theme's cab colour, `curtain` the
@@ -480,6 +515,8 @@ rebuild.
 
 ## How the physics works (`src/physics/artic.ts`)
 
+- **Vehicle:** every length below comes from the level's vehicle (see
+  [Vehicles](#vehicles-srcconfigvehiclets)); the numbers are the curtainsider's.
 - **Tractor:** kinematic bicycle model about the drive axle,
   `θ̇ = v·tan δ / L` (L = 3.8 m, δ ≤ 35°, steering rate-limited).
 - **Trailer:** off-axle hitch model. The fifth wheel is `a` = 0.35 m ahead of
@@ -507,7 +544,7 @@ src/physics/          artic kinematics, oriented boxes, SAT collision
 src/render3d/         first-person 3D view: WebGL core (gl.ts), matrices,
                       the yard/rig/mirrors scene (first-person.ts), .glb
                       reader (gltf.ts), the rig models (vehicle-models.ts)
-src/assets/models/    tractor.glb, trailer.glb (exported from art/)
+src/assets/models/    tractor, rigid, trailer, fridge and lowloader .glb files (exported from art/)
 art/                  Blender build scripts, .blend files and previews
 src/render/cab-overlay.ts  first-person mirror frames and steering wheel
 src/render/           camera, yard/vehicle art, HUD, debug overlay,
@@ -613,8 +650,9 @@ Gameplay:
 
 - A coupling challenge: reverse under a trailer and line up the kingpin
   with the fifth wheel.
-- More rigs: a rigid with a drawbar trailer (two pivots – properly hard),
-  a double-decker, a steer-axle trailer, a 6x2 tractor.
+- More rigs (a box rigid, a fridge and a low loader are in): a rigid with a
+  drawbar trailer (two pivots – properly hard), a double-decker, a tanker,
+  steering rear axles on the low loader, a 6x2 tractor.
 - Mirrors-only mode, with no top-down view.
 - A replay of each run with the wheel tracks drawn, and a ghost of your
   best run.

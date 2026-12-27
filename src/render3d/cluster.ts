@@ -56,6 +56,13 @@ export class Cluster {
     this.ctx = this.canvas.getContext('2d')!;
   }
 
+  /** A new run: trip back to zero, air back to its starting pressure. */
+  reset(): void {
+    this.trip = 0;
+    this.air = [7.4, 7.1];
+    this.wasHandbrake = true;
+  }
+
   /** Advance the needles; returns true when the canvas was redrawn (upload it). */
   update(i: ClusterInput): boolean {
     const dt = Math.min(i.dt, 0.1);
