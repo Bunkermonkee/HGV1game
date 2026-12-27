@@ -1,0 +1,205 @@
+/**
+ * The tractor and trailer models made in Blender (art/build_tractor.py,
+ * art/build_trailer.py), drawn in the first-person view. Parts are found by
+ * name: wheels steer and roll, the trailer's landing legs wind up once it's
+ * coupled, and lamps light up from their material names. Until the models
+ * have loaded (or if they can't be), `ready` is false and the caller draws
+ * its simple shapes instead.
+ */
+import tractorUrl from '../assets/models/tractor.glb?url';
+import trailerUrl from '../assets/models/trailer.glb?url';
+import type { GL, Mesh, RGBA } from './gl.ts';
+import { parseGlb } from './gltf.ts';
+import { multiply, type Mat4 } from './mat4.ts';
+
+interface Part {
+  name: string;
+  matrix: Mat4;
+  origin: [number, number, number];
+  /** Landing legs: how far they wind up when coupled (metres). */
+  travel: number;
+  prims: { mesh: Mesh; material: string; colour: RGBA }[];
+}
+
+interface Lamps {
+  night: boolean;
+  braking: boolean;
+  reversing: boolean;
+}
+
+export interface TractorLook extends Lamps {
+  /** Road-wheel angle, radians (as Artic.steer). */
+  steer: number;
+  /** Wheel roll angle, radians. */
+  spin: number;
+  /** From the driver's seat: the glass isn't drawn. */
+  driverView: boolean;
+  cab: RGBA;
+}
+
+export interface TrailerLook extends Lamps {
+  spin: number;
+  legsUp: boolean;
+  curtain: RGBA;
+  roof: RGBA;
+}
+
+export class VehicleModels {
+  private tractor: Part[] | null = null;
+  private trailer: Part[] | null = null;
+  /** Glass waits for the transparent pass at the end of each view. */
+  private glass: { mesh: Mesh; model: Mat4; colour: RGBA }[] = [];
+
+  constructor(private g: GL) {
+    void this.load();
+  }
+
+  get ready(): boolean {
+    return !!(this.tractor && this.trailer);
+  }
+
+  private async load(): Promise<void> {
+    try {
+      const [a, b] = await Promise.all(
+        [tractorUrl, trailerUrl].map(async (url) => {
+          const r = await fetch(url);
+          if (!r.ok) throw new Error(`${url}: ${r.status}`);
+          return r.arrayBuffer();
+        }),
+      );
+      this.tractor = this.upload(a);
+      this.trailer = this.upload(b);
+    } catch (e) {
+      console.warn('Vehicle models unavailable – using simple shapes', e);
+    }
+  }
+
+  private upload(buf: ArrayBuffer): Part[] {
+    return parseGlb(buf).map((n) => ({
+      name: n.name,
+      matrix: n.matrix,
+      origin: n.origin,
+      travel: typeof n.extras.travel === 'number' ? n.extras.travel : 0,
+      prims: n.prims.map((p) => ({ mesh: this.g.meshFromArrays(p.pos, p.normal, p.uv, p.index), material: p.material, colour: p.colour })),
+    }));
+  }
+
+  /** Tractor in its frame T (origin at the rear axle). */
+  drawTractor(T: Mat4, look: TractorLook): void {
+    if (!this.tractor) return;
+    for (const part of this.tractor) {
+      let local = part.matrix;
+      if (part.name.startsWith('wheel_front_')) local = multiply(turn(part.origin, look.steer, look.spin), part.matrix);
+      else if (part.name.startsWith('wheel_')) local = multiply(turn(part.origin, 0, look.spin), part.matrix);
+      this.drawPart(part, multiply(T, local), (m, c) => {
+        if (m === 'cab_paint') return { colour: look.cab };
+        if (m === 'glass') return look.driverView ? null : 'glass';
+        return lamp(m, c, look);
+      });
+    }
+  }
+
+  /** Trailer in its kingpin frame K. */
+  drawTrailer(K: Mat4, look: TrailerLook): void {
+    if (!this.trailer) return;
+    for (const part of this.trailer) {
+      let local = part.matrix;
+      if (part.name.startsWith('wheel_')) local = multiply(turn(part.origin, 0, look.spin), part.matrix);
+      else if (part.travel && look.legsUp) local = multiply(lift(part.travel), part.matrix);
+      this.drawPart(part, multiply(K, local), (m, c) => {
+        if (m === 'curtain') return { colour: look.curtain };
+        if (m === 'trailer_roof') return { colour: look.roof };
+        return lamp(m, c, look);
+      });
+    }
+  }
+
+  /** Draw the glass queued during this view (call once the opaque parts are down). */
+  flushGlass(): void {
+    if (!this.glass.length) return;
+    this.g.beginTransparent();
+    for (const q of this.glass) this.g.draw(q.mesh, q.model, q.colour, { emissive: 0.15 });
+    this.glass.length = 0;
+  }
+
+  private drawPart(
+    part: Part,
+    model: Mat4,
+    style: (material: string, colour: RGBA) => { colour: RGBA; emissive?: number } | 'glass' | null,
+  ): void {
+    for (const p of part.prims) {
+      const s = style(p.material, p.colour);
+      if (!s) continue;
+      if (s === 'glass') {
+        this.glass.push({ mesh: p.mesh, model, colour: [p.colour[0], p.colour[1], p.colour[2], 0.45] });
+        continue;
+      }
+      this.g.draw(p.mesh, model, s.colour, { emissive: s.emissive ?? 0 });
+    }
+  }
+}
+
+/** How bright each kind of lamp is: by day a hint, at night (or in use) properly lit. */
+function lamp(material: string, colour: RGBA, l: Lamps): { colour: RGBA; emissive?: number } {
+  switch (material) {
+    case 'light_head':
+      return { colour, emissive: l.night ? 2 : 0.4 };
+    case 'light_tail':
+      return { colour, emissive: l.night ? 1.2 : 0.3 };
+    case 'light_brake':
+      return { colour, emissive: l.braking ? 2.2 : l.night ? 0.5 : 0.15 };
+    case 'light_reverse':
+      return { colour, emissive: l.reversing ? 2.2 : 0 };
+    case 'light_indicator':
+      return { colour, emissive: 0.25 };
+    case 'light_fog':
+      return { colour, emissive: l.night ? 0.8 : 0.1 };
+    case 'light_marker':
+      return { colour, emissive: l.night ? 3 : 0.4 };
+    case 'light_marker_front':
+      return { colour, emissive: l.night ? 1.5 : 0.3 };
+    case 'marker_red':
+    case 'marker_yellow':
+      // Retro-reflective: they light up in headlights.
+      return { colour, emissive: l.night ? 0.5 : 0.05 };
+    case 'mirror_glass':
+      return { colour, emissive: 0.35 };
+    default:
+      return { colour };
+  }
+}
+
+/**
+ * Turn a wheel about its own centre `o`: `steer` about the vertical (as
+ * frame()/place() yaw), then `spin` about its axle (+z, right).
+ */
+function turn(o: [number, number, number], steer: number, spin: number): Mat4 {
+  const c = Math.cos(steer);
+  const s = Math.sin(steer);
+  const ca = Math.cos(spin);
+  const sa = Math.sin(spin);
+  const m = new Float32Array(16);
+  // R = Ryaw · Rspin; columns are the rotated x, y and z axes.
+  m[0] = c * ca;
+  m[1] = sa;
+  m[2] = s * ca;
+  m[4] = -c * sa;
+  m[5] = ca;
+  m[6] = -s * sa;
+  m[8] = -s;
+  m[9] = 0;
+  m[10] = c;
+  // Translation keeps the centre where it is: o − R·o.
+  m[12] = o[0] - (m[0] * o[0] + m[4] * o[1] + m[8] * o[2]);
+  m[13] = o[1] - (m[1] * o[0] + m[5] * o[1] + m[9] * o[2]);
+  m[14] = o[2] - (m[2] * o[0] + m[6] * o[1] + m[10] * o[2]);
+  m[15] = 1;
+  return m;
+}
+
+function lift(dy: number): Mat4 {
+  const m = new Float32Array(16);
+  m[0] = m[5] = m[10] = m[15] = 1;
+  m[13] = dy;
+  return m;
+}

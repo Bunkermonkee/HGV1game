@@ -1,6 +1,6 @@
 """
 Builds the Yard Master trailer (13.6 m tri-axle curtainsider) in Blender,
-saves art/trailer.blend and exports public/models/trailer.glb.
+saves art/trailer.blend and exports src/assets/models/trailer.glb.
 
 Run it either inside Blender (Scripting tab → Open → art/build_trailer.py →
 Run Script; it replaces whatever is in the scene) or headless:

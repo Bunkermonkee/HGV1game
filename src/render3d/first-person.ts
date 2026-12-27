@@ -19,6 +19,7 @@ import { Atmosphere } from '../render/atmosphere.ts';
 import { drawYard } from '../render/draw-yard.ts';
 import { GL, type Environment, type Light, type RGBA } from './gl.ts';
 import { frame, lookAt, multiply, perspective, place, transformDir, transformPoint, type Mat4 } from './mat4.ts';
+import { VehicleModels } from './vehicle-models.ts';
 
 /** A mirror inset on screen, CSS pixels from the top-left. */
 export interface MirrorRect {
@@ -87,11 +88,17 @@ export class FirstPerson {
   private logo: WebGLTexture | null = null;
   private logoAspect = 3;
   private door: WebGLTexture;
+  private models: VehicleModels;
+  /** Wheel roll angles, from how far each axle has moved. */
+  private spinTractor = 0;
+  private spinTrailer = 0;
+  private lastPos: { x: number; y: number; ax: number; ay: number } | null = null;
 
   /** Throws if WebGL2 isn't available: check `FirstPerson.supported()` first. */
   constructor(readonly canvas: HTMLCanvasElement) {
     this.g = new GL(canvas);
     this.door = this.g.texture(doorTexture());
+    this.models = new VehicleModels(this.g);
   }
 
   static supported(): boolean {
@@ -137,6 +144,7 @@ export class FirstPerson {
     const assets = this.ensureAssets(yard);
     this.ensureLogo();
     const env = environment(yard, artic, session);
+    this.rollWheels(artic);
     const cab = frame(artic.x, 0, artic.y, artic.heading);
 
     // Driver's view.
@@ -173,6 +181,19 @@ export class FirstPerson {
     g.endViews();
   }
 
+  /** Turn the wheels by how far the tractor's rear axle and the trailer's bogie moved. */
+  private rollWheels(artic: Artic): void {
+    const ax = artic.trailerAxle;
+    const now = { x: artic.x, y: artic.y, ax: ax.x, ay: ax.y };
+    const last = this.lastPos;
+    this.lastPos = now;
+    // A big jump is a restart, not driving.
+    if (!last || Math.hypot(now.x - last.x, now.y - last.y) > 3 || Math.hypot(now.ax - last.ax, now.ay - last.ay) > 3) return;
+    const along = (dx: number, dy: number, h: number) => dx * Math.cos(h) + dy * Math.sin(h);
+    this.spinTractor -= along(now.x - last.x, now.y - last.y, artic.heading) / (TRACTOR.wheelDiameter / 2);
+    this.spinTrailer -= along(now.ax - last.ax, now.ay - last.ay, artic.trailerHeading) / (TRAILER.wheelDiameter / 2);
+  }
+
   // ---- Scene -------------------------------------------------------------------
 
   private drawWorld(session: Session, a: YardAssets, driverView: boolean): void {
@@ -199,8 +220,9 @@ export class FirstPerson {
     for (const o of session.obstacles) this.drawObstacle(o);
     for (const bay of yard.bays) if (bay.buffers) this.drawDock(bay, a, night);
     this.drawRig(session.artic, driverView, night);
-    if (driverView) this.drawCabInterior(session.artic);
+    if (driverView && !this.models.ready) this.drawCabInterior(session.artic);
     this.drawFence(yard);
+    this.models.flushGlass();
   }
 
   private drawObstacle(o: Obstacle): void {
@@ -318,6 +340,18 @@ export class FirstPerson {
     const T = frame(artic.x, 0, artic.y, artic.heading);
     const cabColour = rgb(theme.cabColour);
     const hw = TRACTOR.width / 2;
+    const kp = artic.kingpin;
+    const K = frame(kp.x, 0, kp.y, artic.trailerHeading);
+    const reversing = artic.gear === 'R';
+
+    if (this.models.ready) {
+      this.models.drawTractor(T, { steer: artic.steer, spin: this.spinTractor, night, braking: artic.braking, reversing, driverView, cab: cabColour });
+      this.drawTrailer(K, rgb(theme.trailerCurtain), !artic.coupled, artic.coupled && reversing, night, true, {
+        braking: artic.coupled && artic.braking,
+        spin: this.spinTrailer,
+      });
+      return;
+    }
 
     // Chassis, fuel tanks, fifth wheel.
     g.draw(g.box, place(T, 1.9, 0.85, 0, 5.4, 0.45, 1.0), CHASSIS);
@@ -353,9 +387,7 @@ export class FirstPerson {
     }
 
     // The trailer sits on the fifth wheel, or stands on its legs waiting to be picked up.
-    const kp = artic.kingpin;
-    const K = frame(kp.x, 0, kp.y, artic.trailerHeading);
-    this.drawTrailer(K, rgb(theme.trailerCurtain), !artic.coupled, artic.coupled && artic.gear === 'R', night, true);
+    this.drawTrailer(K, rgb(theme.trailerCurtain), !artic.coupled, artic.coupled && reversing, night, true);
     if (!artic.coupled) {
       // Kingpin: the pin hanging under the trailer's front.
       g.draw(g.cylinder, place(K, 0, DECK - 0.25, 0, 0.12, 0.3, 0.12), STEEL);
@@ -366,12 +398,25 @@ export class FirstPerson {
    * Curtainsider in its kingpin frame. `parked`: landing legs down.
    * `reversing`: reversing lamps lit.
    */
-  private drawTrailer(K: Mat4, curtain: RGBA, parked: boolean, reversing: boolean, night: boolean, logo = false): void {
+  private drawTrailer(
+    K: Mat4,
+    curtain: RGBA,
+    parked: boolean,
+    reversing: boolean,
+    night: boolean,
+    logo = false,
+    moving: { braking: boolean; spin: number } = { braking: false, spin: 0 },
+  ): void {
     const g = this.g;
     const len = TRAILER.length;
     const mid = (T_REAR + T_FRONT) / 2;
     const hw = TRAILER.width / 2;
     const bodyH = BODY_TOP - DECK;
+    if (this.models.ready) {
+      this.models.drawTrailer(K, { spin: moving.spin, legsUp: !parked, curtain, roof: rgb(theme.trailerRoof), night, braking: moving.braking, reversing });
+      if (logo) this.drawTrailerLogo(K);
+      return;
+    }
     g.draw(g.box, place(K, mid, DECK + bodyH / 2, 0, len, bodyH, TRAILER.width), curtain);
     g.draw(g.box, place(K, mid, BODY_TOP + 0.03, 0, len, 0.06, TRAILER.width), rgb(theme.trailerRoof));
     g.draw(g.box, place(K, mid, DECK - 0.1, 0, len, 0.2, TRAILER.width), [0.35, 0.36, 0.38, 1]);
@@ -408,12 +453,20 @@ export class FirstPerson {
       g.draw(g.box, place(K, -2.4, DECK - legH / 2, s * 1.0, 0.12, legH, 0.12), STEEL);
     }
     if (parked) g.draw(g.box, place(K, T_FRONT - 0.1, DECK + bodyH / 2, 0, 0.2, bodyH, TRAILER.width), curtain);
-    if (logo && this.logo) {
-      const w = Math.min(6, len * 0.4);
-      const h = w / this.logoAspect;
-      for (const s of [-1, 1]) {
-        g.draw(g.quad, place(K, mid + 1, DECK + bodyH * 0.55, s * (hw + 0.02), w, h, 1, s > 0 ? 0 : Math.PI), [1, 1, 1, 1], { texture: this.logo });
-      }
+    if (logo) this.drawTrailerLogo(K);
+  }
+
+  /** The station logo on both curtains. */
+  private drawTrailerLogo(K: Mat4): void {
+    if (!this.logo) return;
+    const g = this.g;
+    const mid = (T_REAR + T_FRONT) / 2;
+    const hw = TRAILER.width / 2;
+    const bodyH = BODY_TOP - DECK;
+    const w = Math.min(6, TRAILER.length * 0.4);
+    const h = w / this.logoAspect;
+    for (const s of [-1, 1]) {
+      g.draw(g.quad, place(K, mid + 1, DECK + bodyH * 0.55, s * (hw + 0.02), w, h, 1, s > 0 ? 0 : Math.PI), [1, 1, 1, 1], { texture: this.logo });
     }
   }
 

@@ -1,6 +1,6 @@
 """
 Builds the Yard Master tractor unit in Blender, saves art/tractor.blend and
-exports public/models/tractor.glb.
+exports src/assets/models/tractor.glb.
 
 Run it either inside Blender (Scripting tab → Open → art/build_tractor.py →
 Run Script; it replaces whatever is in the scene) or headless:
@@ -122,11 +122,11 @@ def build_cab(coll):
     sol.use_even_offset = True
 
     # Window openings.
-    cutters.append(box('cut_windscreen', coll, CAB_FRONT - 0.45, CAB_FRONT + 0.3, -HW + 0.16, HW - 0.16, 2.08, 3.36, 'glass'))
+    cutters.append(box('cut_windscreen', coll, CAB_FRONT - 0.45, CAB_FRONT + 0.3, -HW + 0.16, HW - 0.16, 2.08, 3.36, 'cab_trim'))
     for s, tag in ((1, 'L'), (-1, 'R')):
         y0, y1 = sorted((s * (HW - 0.2), s * (HW + 0.2)))
-        cutters.append(box('cut_side_' + tag, coll, CAB_REAR + 1.12, CAB_FRONT - 0.24, y0, y1, 2.05, 3.30, 'glass'))
-    cutters.append(box('cut_rear', coll, CAB_REAR - 0.2, CAB_REAR + 0.2, -0.45, 0.45, 2.75, 3.10, 'glass'))
+        cutters.append(box('cut_side_' + tag, coll, CAB_REAR + 1.12, CAB_FRONT - 0.24, y0, y1, 2.05, 3.30, 'cab_trim'))
+    cutters.append(box('cut_rear', coll, CAB_REAR - 0.2, CAB_REAR + 0.2, -0.45, 0.45, 2.75, 3.10, 'cab_trim'))
     boolean_cut(cab, cutters)
     smooth_by_angle(cab)
 

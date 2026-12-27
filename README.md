@@ -199,11 +199,20 @@ After **Play** (or **Daily Yard**) the player picks **Overhead View** or
   and into the other as it articulates, just like the real thing.
 - **Looking round:** hold Q / E, or drag the view, to turn your head (up to
   about 130°); it drifts back to straight ahead when you let go.
+- **The rig:** the tractor unit and trailer are proper 3D models made in
+  Blender (see [3D models](#3d-models-art)). The front wheels steer, every
+  wheel rolls, the trailer's landing legs stand on the ground until you
+  couple and then wind up, and the brake, reversing and marker lamps light
+  up. Parked trailers in the yard use the same model in their own colours.
+  The cab is hollow with real window openings, so from the seat you look out
+  past the actual pillars and dashboard. The models (about 560 KB) only
+  download the first time someone picks First Person; until they arrive, or
+  if they can't, the old box-built rig is drawn instead.
 - **The yard in 3D:** the floor is the 2D game's own top-down drawing used
   as a texture, so bay lines, numbers and hatching match the overhead view
   exactly. Buildings, dock doors (with number boards and traffic lights),
-  buffers, parked trailers, cones, bollards, the fence and the neighbouring
-  units are simple boxes, cylinders and cones.
+  buffers, cones, bollards, the fence and the neighbouring units are simple
+  boxes, cylinders and cones.
 - **Night:** headlights, reversing lights, the trailer's amber side markers
   and the dock lamps light the scene. **Rain:** fog closes in at the level's
   `visibility`.
@@ -212,6 +221,52 @@ After **Play** (or **Daily Yard**) the player picks **Overhead View** or
   same in both views. Replays always play back overhead.
 - **Support:** needs WebGL 2 (all current browsers). Where it isn't
   available, the First Person button is greyed out with a note.
+
+## 3D models (`art/`)
+
+The tractor and trailer are built by Python scripts that run in Blender, so
+every size comes straight from `src/config/vehicle.ts` and the model sits
+exactly where the physics thinks the truck is.
+
+| File | What it is |
+|---|---|
+| `art/build_tractor.py`, `art/build_trailer.py` | Build each model from scratch, save the `.blend` and export the `.glb` |
+| `art/ym_blender.py` | Helpers both scripts share |
+| `art/tractor.blend`, `art/trailer.blend` | The models, to open and look round in Blender |
+| `src/assets/models/*.glb` | What the game loads (bundled with a hashed name, so browsers pick up changes) |
+| `art/previews/*.jpg` | Renders, including the coupled rig and the offside mirror's view |
+
+**Changing a model:** edit the script (sizes, shapes, colours), then in
+Blender open it in the **Scripting** tab and press **Run Script**, or
+headless:
+
+```
+blender --background --python art/build_tractor.py
+blender --background --python art/build_trailer.py -- --render out/   # also render previews
+```
+
+It replaces whatever is in the open scene, so save other work first.
+Editing the `.blend` by hand works too: export it to
+`src/assets/models/` as glTF Binary (+Y up, apply modifiers, include custom
+properties), but a later script run overwrites hand edits.
+
+**Conventions** the game relies on: metres; the truck faces +X with Z up in
+Blender; the tractor's origin is the centre of its rear axle and the
+trailer's is the kingpin, both at ground level. Parts are found by name and
+lamps by material name:
+
+- `wheel_front_L/R` steer and roll about their own origin; every other
+  `wheel_*` rolls.
+- `landing_foot_L/R` carry a `travel` custom property: how far they wind up
+  once coupled.
+- Materials: `cab_paint` takes the theme's cab colour, `curtain` the
+  curtain colour (or a parked trailer's own), `trailer_roof` the roof
+  colour; `glass` is see-through and isn't drawn from the driver's seat;
+  `light_head`, `light_tail`, `light_brake`, `light_reverse`,
+  `light_indicator`, `light_fog`, `light_marker`, `light_marker_front`,
+  `marker_red/yellow` and `mirror_glass` glow.
+- The curtains are UV-mapped 0–1 along their length and height, with U
+  running left to right as you look at that side, ready for a livery image.
 
 ## Night, rain and Pro view
 
@@ -442,7 +497,10 @@ src/config/theme.ts   reads theme.css variables for the canvas
 src/core/             maths helpers, keyboard, touch and gamepad input
 src/physics/          artic kinematics, oriented boxes, SAT collision
 src/render3d/         first-person 3D view: WebGL core (gl.ts), matrices,
-                      the yard/rig/mirrors scene (first-person.ts)
+                      the yard/rig/mirrors scene (first-person.ts), .glb
+                      reader (gltf.ts), the rig models (vehicle-models.ts)
+src/assets/models/    tractor.glb, trailer.glb (exported from art/)
+art/                  Blender build scripts, .blend files and previews
 src/render/cab-overlay.ts  first-person mirror frames and steering wheel
 src/render/           camera, yard/vehicle art, HUD, debug overlay,
                       night/rain (atmosphere.ts), mirrors (mirrors.ts)

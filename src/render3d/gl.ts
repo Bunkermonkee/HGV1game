@@ -11,6 +11,8 @@ export const MAX_LIGHTS = 12;
 export interface Mesh {
   vao: WebGLVertexArrayObject;
   count: number;
+  /** Set for indexed meshes (loaded models): UNSIGNED_SHORT or UNSIGNED_INT. */
+  indexType?: number;
 }
 
 export type RGBA = [number, number, number, number];
@@ -182,6 +184,29 @@ export class GL {
     return { vao, count: g.pos.length / 3 };
   }
 
+  /** Mesh from typed arrays, optionally indexed (models loaded from .glb files). */
+  meshFromArrays(pos: Float32Array, normal: Float32Array, uv: Float32Array, index: Uint16Array | Uint32Array | null): Mesh {
+    const gl = this.gl;
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    [pos, normal, uv].forEach((data, i) => {
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, i === 2 ? 2 : 3, gl.FLOAT, false, 0, 0);
+    });
+    let indexType: number | undefined;
+    if (index) {
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, index, gl.STATIC_DRAW);
+      indexType = index instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
+    }
+    gl.bindVertexArray(null);
+    return { vao, count: index ? index.length : pos.length / 3, indexType };
+  }
+
   /** Texture from a canvas or image, mipmapped for the ground at grazing angles. */
   texture(src: TexImageSource, repeat = false): WebGLTexture {
     const gl = this.gl;
@@ -273,7 +298,8 @@ export class GL {
       gl.bindTexture(gl.TEXTURE_2D, tex);
     }
     gl.bindVertexArray(mesh.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+    if (mesh.indexType) gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
+    else gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
   }
 }
 

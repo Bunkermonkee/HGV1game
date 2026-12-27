@@ -16,7 +16,7 @@ from mathutils import Matrix, Vector
 
 ART = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(ART)
-MODELS = os.path.join(ROOT, 'public', 'models')
+MODELS = os.path.join(ROOT, 'src', 'assets', 'models')
 
 # Shared with src/config/vehicle.ts and src/render3d/first-person.ts.
 DECK = 1.3  # trailer floor underside = fifth-wheel top
@@ -206,6 +206,8 @@ def boolean_cut(target, cutters):
         mod = target.modifiers.new('Cut_' + c.name, 'BOOLEAN')
         mod.operation = 'DIFFERENCE'
         mod.solver = 'EXACT'
+        # The cut faces take the cutter's material (window seals, not paint).
+        mod.material_mode = 'TRANSFER'
         mod.object = c
         c.hide_render = True
         c.display_type = 'WIRE'
@@ -242,7 +244,7 @@ def finish():
 
 
 def export(name):
-    """Save art/<name>.blend and export public/models/<name>.glb. Custom
+    """Save art/<name>.blend and export src/assets/models/<name>.glb. Custom
     properties (e.g. a landing leg's travel) go into the glTF as extras."""
     blend = os.path.join(ART, name + '.blend')
     glb = os.path.join(MODELS, name + '.glb')
