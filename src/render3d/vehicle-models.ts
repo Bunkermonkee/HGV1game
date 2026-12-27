@@ -54,6 +54,23 @@ const URLS = { tractor: tractorUrl, rigid: rigidUrl, trailer: trailerUrl, fridge
 type ModelName = keyof typeof URLS;
 
 /** Which models draw a vehicle: the cab unit, and its trailer (none on a rigid). */
+/**
+ * A model's bytes. Normal builds fetch the .glb file; a preview build for a
+ * host that won't serve .glb files has them inlined as data: URLs, which are
+ * decoded here rather than fetched.
+ */
+async function fetchModel(url: string): Promise<ArrayBuffer> {
+  if (url.startsWith('data:')) {
+    const bin = atob(url.slice(url.indexOf(',') + 1));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out.buffer;
+  }
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return r.arrayBuffer();
+}
+
 function modelsFor(spec: VehicleSpec): { cab: ModelName; trailer: ModelName | null } {
   if (spec.kind === 'rigid') return { cab: 'rigid', trailer: null };
   return { cab: 'tractor', trailer: spec.body === 'fridge' ? 'fridge' : spec.body === 'lowloader' ? 'lowloader' : 'trailer' };
@@ -97,9 +114,7 @@ export class VehicleModels {
   private async load(name: ModelName): Promise<void> {
     this.loaded.set(name, 'loading');
     try {
-      const r = await fetch(URLS[name]);
-      if (!r.ok) throw new Error(`${URLS[name]}: ${r.status}`);
-      this.loaded.set(name, this.upload(await r.arrayBuffer()));
+      this.loaded.set(name, this.upload(await fetchModel(URLS[name])));
     } catch (e) {
       this.loaded.set(name, 'failed');
       console.warn(`Vehicle model "${name}" unavailable – using simple shapes`, e);
