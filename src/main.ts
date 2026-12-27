@@ -902,6 +902,7 @@ function renderFirstPerson(fpv: FirstPerson, dt: number): void {
   const compact = touch.active;
   let top = 90;
   let bottom = viewH - hudHeight(viewW, viewH) - 16;
+  let mirrorOpts: Parameters<typeof mirrorRects>[3] = {};
   if (playing) {
     if (!compact) drawCabWheel(ctx, artic, viewW, viewH);
     const hudBottom = drawHud(ctx, artic, viewW, viewH, compact);
@@ -915,21 +916,29 @@ function renderFirstPerson(fpv: FirstPerson, dt: number): void {
       drawCouplingGuide(ctx, session.coupling, viewW, statsBottom);
       guideBottom = statsBottom + 70;
     }
-    if (compact) {
-      top = portraitLayout() ? guideBottom + 10 : Math.max(hudBottom + 12, 64);
+    if (compact && portraitLayout()) {
+      // Upright phone: mirrors at the edges between the stats and the
+      // controls, with any tip underneath them rather than over them.
+      top = guideBottom + 10;
       bottom = viewH - 14 - Math.max(touchLayout.wheel, touchLayout.pedalH) - 12;
+      if (tutorial.current) bottom = drawTip(ctx, tutorial.current, viewW, viewH, { x: 12, width: viewW - 24, bottom }) - 12;
+      mirrorOpts = { width: Math.min(200, Math.max(110, viewW * 0.3)) };
+    } else if (compact) {
+      // Phone on its side: the corners hold the HUD and the touch controls,
+      // so the mirrors stand inboard of the wheel and pedals at full height,
+      // above any tip.
       const left = 14 + touchLayout.wheel + 12;
       const right = viewW - touchLayout.rightWidth - 12;
-      if (tutorial.current) {
-        if (right - left >= 200) drawTip(ctx, tutorial.current, viewW, viewH, { x: left, width: right - left, bottom: viewH - 14 });
-        else drawTip(ctx, tutorial.current, viewW, viewH, { x: 12, width: viewW - 24, bottom: viewH * 0.5 });
-      }
+      top = Math.max(statsBottom + 10, guideBottom - 40);
+      bottom = viewH - 14;
+      if (tutorial.current) bottom = drawTip(ctx, tutorial.current, viewW, viewH, { x: left, width: right - left, bottom }) - 10;
+      mirrorOpts = { left, right, width: Math.min(160, Math.max(90, (right - left) * 0.32)) };
     } else {
       top = Math.max(90, guideBottom - 40);
       bottom = (tutorial.current ? drawTip(ctx, tutorial.current, viewW, viewH) : viewH - hudHeight(viewW, viewH)) - 16;
     }
   }
-  const rects = mirrorRects(viewW, top, bottom);
+  const rects = mirrorRects(viewW, top, bottom, mirrorOpts);
   fpv.render(session, { viewW, viewH, dpr, lookYaw, mirrors: rects, dt: paused ? 0 : dt, throttle: lastThrottle });
   drawMirrorFrames(ctx, rects);
   if (session.yard.conditions.rain) atmosphere.drawRain(ctx, viewW, viewH, paused ? 0 : dt);

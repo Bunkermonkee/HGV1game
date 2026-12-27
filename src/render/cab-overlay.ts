@@ -9,14 +9,26 @@ import { DEG } from '../core/math.ts';
 import type { Artic } from '../physics/artic.ts';
 import type { MirrorRect } from '../render3d/first-person.ts';
 
-/** Nearside (left) and offside (right) mirror insets between `top` and `bottom` (CSS px). */
-export function mirrorRects(viewW: number, top: number, bottom: number): MirrorRect[] {
-  const w = Math.round(Math.min(250, Math.max(110, viewW * 0.19)));
-  const h = Math.round(Math.min(w * 1.75, bottom - top));
-  if (h < 80) return [];
+/**
+ * Nearside (left) and offside (right) mirror insets between `top` and
+ * `bottom` (CSS px). By default they sit at the screen edges; on a phone,
+ * `left` and `right` keep them inboard of the touch controls and `width`
+ * sets their size.
+ */
+export function mirrorRects(
+  viewW: number,
+  top: number,
+  bottom: number,
+  opts: { left?: number; right?: number; width?: number } = {},
+): MirrorRect[] {
+  const left = opts.left ?? 12;
+  const right = opts.right ?? viewW - 12;
+  const w = Math.round(opts.width ?? Math.min(250, Math.max(110, viewW * 0.19)));
+  const h = Math.round(Math.min(w * 1.9, bottom - top));
+  if (h < 60 || right - left < w * 2 + 40) return [];
   return [
-    { side: -1, x: 12, y: top, w, h },
-    { side: 1, x: viewW - w - 12, y: top, w, h },
+    { side: -1, x: left, y: top, w, h },
+    { side: 1, x: right - w, y: top, w, h },
   ];
 }
 
