@@ -10,7 +10,7 @@
 import { BRAND, brandLogo } from '../config/brand.ts';
 import { theme } from '../config/theme.ts';
 import { TRAILER, type VehicleSpec } from '../config/vehicle.ts';
-import { DEG } from '../core/math.ts';
+import { DEG, damp, wrapAngle } from '../core/math.ts';
 import type { Obstacle } from '../game/obstacles.ts';
 import type { Session } from '../game/session.ts';
 import type { Bay, YardLayout } from '../game/yard.ts';
@@ -42,7 +42,33 @@ export interface FirstPersonFrame {
   dt: number;
   /** -1, 0 or 1: the pedal being pressed. */
   throttle: number;
+  /**
+   * Where the camera is: the driver's seat (default), a chase camera above
+   * and ahead of the rig looking back along it, or a slow orbit round the
+   * rig for the briefing and results screens.
+   */
+  camera?: 'driver' | 'chase' | 'orbit';
+  /** The player's swing round, tilt and zoom of the chase camera. */
+  chase?: ChaseView;
 }
+
+/** The player's adjustments to the chase camera (all 0 / 1 = the default spot). */
+export interface ChaseView {
+  /** Radians round the rig from the default spot, + = clockwise from above. */
+  yaw: number;
+  /** Radians up (+) or down (-) from the default height. */
+  pitch: number;
+  /** Distance multiplier: < 1 closer, > 1 further. */
+  zoom: number;
+}
+
+const CHASE_PITCH = 27 * DEG;
+/** The chase camera's default spot: off to the driver's side, so the trailer's flank shows. */
+const CHASE_YAW = 28 * DEG;
+const ORBIT_PITCH = 16 * DEG;
+const ORBIT_SPEED = 0.3; // radians per second of the sweep's phase
+/** How far the sweep swings each side of straight ahead of the cab. */
+const ORBIT_SWING = 75 * DEG;
 
 // ---- Vehicle geometry (metres, vehicle frames: +x forwards, +z right) ----------
 
@@ -115,6 +141,9 @@ export class FirstPerson {
   private spinTractor = 0;
   private spinTrailer = 0;
   private lastPos: { x: number; y: number; ax: number; ay: number } | null = null;
+  /** The outside cameras' smoothed heading (follows the trailer), and the orbit's angle. */
+  private camHeading: number | null = null;
+  private orbitAngle = 0;
 
   /** Throws if WebGL2 isn't available: check `FirstPerson.supported()` first. */
   constructor(readonly canvas: HTMLCanvasElement) {
@@ -167,10 +196,23 @@ export class FirstPerson {
     this.ensureLogo();
     const env = environment(yard, artic, session);
     this.rollWheels(artic);
-    this.updateCluster(session, f);
     const cab = frame(artic.x, 0, artic.y, artic.heading);
     this.models.use(artic.spec);
     const v = layout(artic.spec);
+    const camera = f.camera ?? 'driver';
+    if (camera !== 'driver') {
+      // From outside: the whole rig, no mirrors and no cab interior.
+      const c = this.outsideCamera(session, f, camera, v);
+      const aspect = pw / ph;
+      const fovY = Math.min(62 * DEG, Math.max(38 * DEG, 2 * Math.atan(Math.tan(34 * DEG) / aspect)));
+      const vp = multiply(perspective(fovY, aspect, 0.3, 900), lookAt(c.eye, c.target));
+      g.beginView(0, 0, pw, ph, vp, c.eye, env);
+      this.drawWorld(session, assets, false);
+      g.endViews();
+      return;
+    }
+    this.camHeading = null;
+    this.updateCluster(session, f);
 
     // Driver's view.
     const eye = transformPoint(cab, v.eye.x, v.eye.y, v.eye.z);
@@ -204,6 +246,63 @@ export class FirstPerson {
       this.drawWorld(session, assets, false);
     }
     g.endViews();
+  }
+
+  /**
+   * The chase and orbit cameras. Both circle a point in the middle of the
+   * rig, measured from the trailer's heading (smoothed, so a steering
+   * change doesn't swing the view): the chase camera sits high above and
+   * ahead of the cab looking back along the trailer, towards the bay when
+   * reversing; the orbit sweeps slowly round the front, lower down.
+   */
+  private outsideCamera(session: Session, f: FirstPersonFrame, camera: 'chase' | 'orbit', v: ReturnType<typeof layout>) {
+    const a = session.artic;
+    const cab = frame(a.x, 0, a.y, a.heading);
+    const front = transformPoint(cab, v.cabFront, 0, 0);
+    // A trailer waiting to be picked up isn't part of the rig yet.
+    const withTrailer = a.coupled || a.rigid;
+    const rear = withTrailer
+      ? transformPoint(frame(a.kingpin.x, 0, a.kingpin.y, a.trailerHeading), v.tRear, 0, 0)
+      : transformPoint(cab, -a.spec.tractor.rearOverhang, 0, 0);
+    const spine = withTrailer ? a.trailerHeading : a.heading;
+    const L = Math.hypot(front[0] - rear[0], front[2] - rear[2]);
+    const centre = [(front[0] + rear[0]) / 2, 1.6, (front[2] + rear[2]) / 2];
+
+    // Snap at the start of a run (or a restart); otherwise ease round.
+    if (this.camHeading === null || session.stepCount === 0) this.camHeading = spine;
+    else this.camHeading += wrapAngle(spine - this.camHeading) * damp(1.4, f.dt);
+
+    let yaw: number;
+    let pitch: number;
+    let dist: number;
+    let target = centre;
+    if (camera === 'orbit') {
+      // A slow sweep round the front of the rig, side to side: a full circle
+      // would pass through the dock building when the trailer's on the bay.
+      this.orbitAngle += f.dt * ORBIT_SPEED;
+      yaw = this.camHeading + ORBIT_SWING * Math.sin(this.orbitAngle);
+      pitch = ORBIT_PITCH;
+      dist = L * 0.72 + 6;
+      target = [centre[0], 1.9, centre[2]];
+    } else {
+      const c = f.chase ?? { yaw: 0, pitch: 0, zoom: 1 };
+      yaw = this.camHeading + CHASE_YAW + c.yaw;
+      pitch = Math.min(80 * DEG, Math.max(8 * DEG, CHASE_PITCH + c.pitch));
+      dist = (L * 1.05 + 9) * c.zoom;
+      // Aim a little behind the middle, so the trailer's tail and the bay get more of the view.
+      const back = transformDir(frame(0, 0, 0, this.camHeading), -1, 0, 0);
+      target = [centre[0] + back[0] * L * 0.1, 1.2, centre[2] + back[2] * L * 0.1];
+    }
+    // An upright phone sees less width: stand further back.
+    const aspect = f.viewW / Math.max(1, f.viewH);
+    if (aspect < 1) dist *= Math.min(1.9, 1 / aspect);
+    const dir = transformDir(frame(0, 0, 0, yaw), 1, 0, 0);
+    const eye = [
+      target[0] + dir[0] * Math.cos(pitch) * dist,
+      Math.max(1.2, target[1] + Math.sin(pitch) * dist),
+      target[2] + dir[2] * Math.cos(pitch) * dist,
+    ];
+    return { eye, target };
   }
 
   /** Move the dials and upload the cluster's picture when it's been redrawn. */

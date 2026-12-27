@@ -119,7 +119,7 @@ function row(e: BoardEntry, overall: boolean): string {
     : '';
   return `<tr class="${e.you ? 'you' : ''}">
     <td>${e.pos}</td>
-    <td>${escapeHtml(e.name)}${e.fp ? ' <span class="fp-badge" title="Driven in first person">(FP)</span>' : ''}${e.you ? ' (you)' : ''}</td>
+    <td>${escapeHtml(e.name)}${e.fp ? ' <span class="fp-badge" title="Driven in first person">(FP)</span>' : ''}${e.tp ? ' <span class="fp-badge" title="Driven in third person">(3P)</span>' : ''}${e.you ? ' (you)' : ''}</td>
     <td aria-label="${e.stars} stars">${stars(e.stars, overall)}</td>
     <td>${formatTime(e.totalMs / 1000)}</td>
     <td>${e.shunts}</td>
@@ -138,10 +138,10 @@ async function load(): Promise<void> {
   note.textContent = daily
     ? "Today's yard only – there's a new one tomorrow."
     : overall
-      ? `Total stars across all ${LEVEL_COUNT} yards (time breaks ties), overhead and first person (FP) counted separately. You appear once you have finished every yard in that view.`
+      ? `Total stars across all ${LEVEL_COUNT} yards (time breaks ties), overhead, first person (FP) and third person (3P) counted separately. You appear once you have finished every yard in that view.`
       : p === 'week'
-        ? 'Best overhead and best first-person (FP) run per driver this week. Resets on Monday at midnight.'
-        : 'Best overhead and best first-person (FP) run per driver, ever.';
+        ? 'Best overhead, first-person (FP) and third-person (3P) run per driver this week. Resets on Monday at midnight.'
+        : 'Best overhead, first-person (FP) and third-person (3P) run per driver, ever.';
 
   const mine = ++request;
   rows.innerHTML = '<tr><td colspan="6" class="empty">Loading…</td></tr>';

@@ -80,11 +80,12 @@ function ym_schema(PDO $db): void
         UNIQUE KEY one_per_week (player_id, level_id, week, fp),
         KEY board (level_id, week, hidden)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
-    // Added later: runs driven in the first-person view (older tables get the column here).
+    // Added later: the view a run was driven in, 0 overhead, 1 first person,
+    // 2 third person (older tables get the column here).
     if (!$db->query("SHOW COLUMNS FROM ym_scores LIKE 'fp'")->fetch()) {
         $db->exec('ALTER TABLE ym_scores ADD COLUMN fp TINYINT(1) NOT NULL DEFAULT 0 AFTER replay');
     }
-    // Added later: a best run per week for EACH view (overhead and first person).
+    // Added later: a best run per week for EACH view.
     if (count($db->query("SHOW INDEX FROM ym_scores WHERE Key_name = 'one_per_week'")->fetchAll()) === 3) {
         $db->exec('ALTER TABLE ym_scores DROP INDEX one_per_week, ADD UNIQUE KEY one_per_week (player_id, level_id, week, fp)');
     }
@@ -233,7 +234,7 @@ function ym_cmp(array $a, array $b): int
 }
 
 /**
- * Each player's best row per level and view (overhead / first person).
+ * Each player's best row per level and view (overhead / first person / third person).
  * $levels: level ids; $week: one week or null for all time. Returns rows
  * keyed "player|level|fp".
  */
@@ -268,9 +269,9 @@ function ym_best_rows(array $levels, ?string $week): array
 
 /**
  * Ranked board rows. $level is a level id or 'overall'; $week limits to one
- * week (null = all time). Each driver can appear twice: their best overhead
- * run and their best first-person run. Returns the top rows plus the
- * player's own row: the one in view $youFp (0 / 1), or their best if null.
+ * week (null = all time). Each driver can appear once per view: their best
+ * overhead, first-person and third-person runs. Returns the top rows plus the
+ * player's own row: the one in view $youFp (0 / 1 / 2), or their best if null.
  */
 function ym_board(string $level, ?string $week, ?string $playerId, ?int $youFp = null): array
 {
@@ -312,6 +313,7 @@ function ym_board(string $level, ?string $week, ?string $playerId, ?int $youFp =
             'shunts' => (int) $r['shunts'],
             'contacts' => (int) $r['contacts'],
             'fp' => (int) $r['fp'] === 1,
+            'tp' => (int) $r['fp'] === 2,
             'id' => (int) $r['id'],
             'you' => $playerId !== null && $r['player_id'] === $playerId,
         ];

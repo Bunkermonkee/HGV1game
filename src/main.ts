@@ -13,7 +13,7 @@ import { TouchControls } from './core/touch.ts';
 import { fullscreenMode, installZoomGuard, toggleFullscreenApi } from './core/ios.ts';
 import { quantize, ReplayPlayer, STEP } from './game/replay.ts';
 import { Session, type RunResult, type SessionEvent } from './game/session.ts';
-import { loadSave, recordResult, saveSettings, type View } from './game/storage.ts';
+import { loadSave, nextView, recordResult, saveSettings, VIEW_NAMES, type View } from './game/storage.ts';
 import type { YardLayout } from './game/yard.ts';
 import { errorText, leaderboard, type StoredReplay } from './net/leaderboard.ts';
 import { Tutorial } from './game/tutorial.ts';
@@ -29,7 +29,7 @@ import { drawYard } from './render/draw-yard.ts';
 import { banner, drawBayGuide, drawCouplingGuide, drawHud, drawRunStats, drawTip, hudHeight, Toasts } from './render/hud.ts';
 import { Mirrors } from './render/mirrors.ts';
 import { drawCabWheel, drawMirrorFrames, mirrorRects } from './render/cab-overlay.ts';
-import { FirstPerson } from './render3d/first-person.ts';
+import { FirstPerson, type ChaseView } from './render3d/first-person.ts';
 import {
   hideMenus,
   initMenus,
@@ -111,7 +111,7 @@ let replaySpeed = 1;
 const replayBar = document.getElementById('replay-bar')!;
 const replayEnd = document.getElementById('replay-end')!;
 
-// ---- View: overhead or first person ------------------------------------------------
+// ---- View: overhead, first person or third person ---------------------------------
 
 const fpvSupported = FirstPerson.supported();
 let view: View = fpvSupported ? loadSave().settings.view : 'overhead';
@@ -119,11 +119,43 @@ let firstPerson: FirstPerson | null = null;
 /** Where the driver is looking (radians from straight ahead, + = right), and where they want to. */
 let lookYaw = 0;
 let lookDrag: { x: number; yaw: number } | null = null;
+/** Third person: the player's swing, tilt and zoom of the chase camera, and the fingers on the view. */
+const chase: ChaseView = { yaw: 0, pitch: 0, zoom: 1 };
+const chasePointers = new Map<number, { x: number; y: number }>();
+let chaseDrag: { x: number; y: number; yaw: number; pitch: number } | null = null;
+let chasePinch: { d: number; zoom: number } | null = null;
+let lastChaseTap = 0;
 /** Where Play / Daily Yard go once a view has been picked. */
 let afterViewPick: () => void = () => {};
 
+/** The 3D view is driving (first or third person), not overhead. */
+function view3dActive(): boolean {
+  return view !== 'overhead' && !replaying && (mode === 'play' || mode === 'briefing');
+}
+
+/** In the driver's seat. */
 function fpvActive(): boolean {
-  return view === 'fpv' && !replaying && (mode === 'play' || mode === 'briefing');
+  return view === 'fpv' && view3dActive();
+}
+
+/** Behind the chase camera. */
+function tpvActive(): boolean {
+  return view === 'tpv' && view3dActive();
+}
+
+/**
+ * The slow orbit round the level's vehicle behind the briefing card and
+ * the delivery note (any view, wherever WebGL 2 is there).
+ */
+function showcaseActive(): boolean {
+  if (!fpvSupported || replaying) return false;
+  return mode === 'briefing' || (mode === 'play' && session.state === 'success' && isScreenOpen());
+}
+
+function resetChase(): void {
+  chase.yaw = 0;
+  chase.pitch = 0;
+  chase.zoom = 1;
 }
 
 function firstPersonView(): FirstPerson | null {
@@ -140,6 +172,7 @@ function firstPersonView(): FirstPerson | null {
 function setView(v: View): void {
   view = fpvSupported ? v : 'overhead';
   lookYaw = 0;
+  resetChase();
   setViewLabel(view, fpvSupported);
   const save = loadSave();
   saveSettings({ ...save.settings, view });
@@ -151,11 +184,11 @@ function setView(v: View): void {
  * lining up overhead and switching before the handbrake).
  */
 function toggleView(): void {
-  setView(view === 'fpv' ? 'overhead' : 'fpv');
+  setView(nextView(view));
   if (mode === 'play' && !replaying) {
     restart();
-    toasts.show(`${view === 'fpv' ? 'First person' : 'Overhead view'} – run restarted`, theme.uiGood, 2.5);
-  }
+    toasts.show(`${VIEW_NAMES[view]} – run restarted`, theme.uiGood, 2.5);
+  } else if (mode === 'briefing') toasts.show(VIEW_NAMES[view], theme.uiGood, 1.5);
 }
 
 function openViewPick(next: () => void): void {
@@ -369,6 +402,7 @@ function openBriefing(index: number): void {
 }
 
 let fpvHintShown = false;
+let tpvHintShown = false;
 
 function startDriving(): void {
   hideMenus();
@@ -382,6 +416,11 @@ function startDriving(): void {
     fpvHintShown = true;
     const look = touch.active ? 'Drag the view' : 'Hold Q / E (or drag the view)';
     toasts.show(`First person: reverse on your mirrors. ${look} to look round.`, theme.uiGood, 6);
+  }
+  if (tpvActive() && !tpvHintShown) {
+    tpvHintShown = true;
+    const how = touch.active ? 'Drag to swing round, pinch to zoom, double-tap to reset' : 'Drag to swing round, scroll or + − to zoom, 0 to reset';
+    toasts.show(`Third person: ${how}.`, theme.uiGood, 6);
   }
 }
 
@@ -452,7 +491,7 @@ function handleEvent(e: SessionEvent): void {
         break;
       }
       // Switching view mid-run restarts it, so the whole run was in this view.
-      if (view === 'fpv' && r.replay) r.replay.view = 'fpv';
+      if (view !== 'overhead' && r.replay) r.replay.view = view;
       const level = session.yard;
       const newBest = recordResult(r.levelId, level.number, r.stars, r.total, r.shunts);
       const best = loadSave().levels[r.levelId];
@@ -511,7 +550,7 @@ function startReplay(stored: StoredReplay, back: () => void): void {
   mode = 'play';
   setPaused(false);
   document.getElementById('replay-info')!.textContent =
-    `${stored.name}${stored.fp ? ' (FP)' : ''} · ${level.name} · ${formatTime(stored.totalMs / 1000)} · ${'★'.repeat(stored.stars)}`;
+    `${stored.name}${stored.fp ? ' (FP)' : stored.tp ? ' (3P)' : ''} · ${level.name} · ${formatTime(stored.totalMs / 1000)} · ${'★'.repeat(stored.stars)}`;
   replayBar.classList.remove('hidden');
 }
 
@@ -616,7 +655,8 @@ canvas.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault();
-    camera.zoomBy(e.deltaY > 0 ? 0.9 : 1 / 0.9);
+    if (tpvActive()) zoomChase(e.deltaY > 0 ? 1.1 : 1 / 1.1);
+    else camera.zoomBy(e.deltaY > 0 ? 0.9 : 1 / 0.9);
   },
   { passive: false },
 );
@@ -656,7 +696,7 @@ function handleKeys(): void {
     boardReturn();
     return;
   }
-  if (keys.wasPressed('KeyV') && !fpvActive()) toggleProView();
+  if (keys.wasPressed('KeyV') && !view3dActive()) toggleProView();
   if (keys.wasPressed('KeyC') && fpvSupported && !replaying) {
     // Before the truck has moved, C switches freely; after that, use the pause menu (it restarts the run).
     if (mode === 'briefing' || (mode === 'play' && !session.started && session.state === 'driving')) toggleView();
@@ -680,8 +720,20 @@ function handleKeys(): void {
   if (keys.wasPressed('Escape')) setPaused(!paused);
   if (paused) return;
   if (keys.wasPressed('Space')) toggleHandbrake();
-  if (keys.wasPressed('Equal') || keys.wasPressed('NumpadAdd')) camera.zoomBy(1.15);
-  if (keys.wasPressed('Minus') || keys.wasPressed('NumpadSubtract')) camera.zoomBy(1 / 1.15);
+  const zoomIn = keys.wasPressed('Equal') || keys.wasPressed('NumpadAdd');
+  const zoomOut = keys.wasPressed('Minus') || keys.wasPressed('NumpadSubtract');
+  if (tpvActive()) {
+    if (zoomIn) zoomChase(1 / 1.15);
+    if (zoomOut) zoomChase(1.15);
+    if (keys.wasPressed('Digit0') || keys.wasPressed('Numpad0')) resetChase();
+    return;
+  }
+  if (zoomIn) camera.zoomBy(1.15);
+  if (zoomOut) camera.zoomBy(1 / 1.15);
+}
+
+function zoomChase(k: number): void {
+  chase.zoom = Math.max(0.4, Math.min(2.4, chase.zoom * k));
 }
 
 // ---- Camera -------------------------------------------------------------------
@@ -823,10 +875,14 @@ function render(dt: number): void {
 }
 
 function renderFrame(dt: number): void {
-  const fpv = fpvActive() ? firstPersonView() : null;
+  const showcase = showcaseActive();
+  const fpv = showcase || view3dActive() ? firstPersonView() : null;
   canvas3d.classList.toggle('hidden', !fpv);
+  document.body.classList.toggle('showcase', !!fpv && showcase);
   if (fpv) {
-    renderFirstPerson(fpv, dt);
+    if (showcase) renderShowcase(fpv, dt);
+    else if (view === 'tpv') renderThirdPerson(fpv, dt);
+    else renderFirstPerson(fpv, dt);
     return;
   }
   const yard = session.yard;
@@ -944,7 +1000,49 @@ function renderFirstPerson(fpv: FirstPerson, dt: number): void {
   if (session.yard.conditions.rain) atmosphere.drawRain(ctx, viewW, viewH, paused ? 0 : dt);
   if (!playing) return;
   toasts.draw(ctx, paused ? 0 : dt, viewW, viewH);
-  if (!touch.active && viewW > 700 && !debug.enabled) drawHelp(true);
+  if (!touch.active && viewW > 700 && !debug.enabled) drawHelp('fpv');
+  if (endBanner && !isScreenOpen()) {
+    banner(ctx, viewW / 2, viewH * 0.42, endBanner.text, endBanner.colour, Math.min(64, viewW / 9));
+  }
+}
+
+/** The vehicle turning slowly behind the briefing card or the delivery note. */
+function renderShowcase(fpv: FirstPerson, dt: number): void {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  fpv.render(session, { viewW, viewH, dpr, lookYaw: 0, mirrors: [], dt, throttle: 0, camera: 'orbit' });
+  if (session.yard.conditions.rain) atmosphere.drawRain(ctx, viewW, viewH, dt);
+}
+
+/**
+ * Third person: the chase camera's 3D view on #game3d, with the overhead
+ * view's HUD, stats, guides and tips on the 2D canvas above it.
+ */
+function renderThirdPerson(fpv: FirstPerson, dt: number): void {
+  const artic = session.artic;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  fpv.render(session, { viewW, viewH, dpr, lookYaw: 0, mirrors: [], dt: paused ? 0 : dt, throttle: lastThrottle, camera: 'chase', chase });
+  if (session.yard.conditions.rain) atmosphere.drawRain(ctx, viewW, viewH, paused ? 0 : dt);
+  if (mode !== 'play') return;
+  const compact = touch.active;
+  const hudBottom = drawHud(ctx, artic, viewW, viewH, compact);
+  const statsBottom = drawRunStats(ctx, session, viewW, statsTop(hudBottom, compact));
+  if (session.state === 'driving' && session.bayCheck.near) drawBayGuide(ctx, session.bayCheck, viewW, statsBottom, session.bay.label);
+  if (session.state === 'driving' && session.coupling.near) drawCouplingGuide(ctx, session.coupling, viewW, statsBottom);
+  if (tutorial.current) {
+    if (compact) {
+      const left = 14 + touchLayout.wheel + 12;
+      const right = viewW - touchLayout.rightWidth - 12;
+      if (right - left >= 200) drawTip(ctx, tutorial.current, viewW, viewH, { x: left, width: right - left, bottom: viewH - 14 });
+      else drawTip(ctx, tutorial.current, viewW, viewH, { x: 12, width: viewW - 24, bottom: viewH - 14 - Math.max(touchLayout.wheel, touchLayout.pedalH) - 12 });
+    } else drawTip(ctx, tutorial.current, viewW, viewH);
+  }
+  toasts.draw(ctx, paused ? 0 : dt, viewW, viewH);
+  debug.drawScreen(ctx, artic);
+  if (!touch.active && viewW > 700 && !debug.enabled) drawHelp('tpv');
   if (endBanner && !isScreenOpen()) {
     banner(ctx, viewW / 2, viewH * 0.42, endBanner.text, endBanner.colour, Math.min(64, viewW / 9));
   }
@@ -976,9 +1074,54 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   canvas.addEventListener(type, () => (lookDrag = null));
 }
 
-function drawHelp(firstPersonHelp = false): void {
-  const lines = firstPersonHelp
-    ? ['← → / A D  steer', '↑ / W  forward   ↓ / S  reverse', 'Space  handbrake   R  restart', 'Q E / drag  look   C  overhead']
+// Third person: one finger (or the mouse) swings the camera round and up or
+// down; two fingers pinch to zoom; a double-tap puts it back.
+canvas.addEventListener('pointerdown', (e) => {
+  if (!tpvActive() || mode !== 'play' || paused) return;
+  chasePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  canvas.setPointerCapture(e.pointerId);
+  if (chasePointers.size === 1) {
+    const now = performance.now();
+    if (now - lastChaseTap < 300) resetChase();
+    lastChaseTap = now;
+    chaseDrag = { x: e.clientX, y: e.clientY, yaw: chase.yaw, pitch: chase.pitch };
+  } else if (chasePointers.size === 2) {
+    const [a, b] = [...chasePointers.values()];
+    chasePinch = { d: Math.hypot(a.x - b.x, a.y - b.y), zoom: chase.zoom };
+    chaseDrag = null;
+  }
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!chasePointers.has(e.pointerId)) return;
+  chasePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (chasePinch && chasePointers.size >= 2) {
+    const [a, b] = [...chasePointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    chase.zoom = Math.max(0.4, Math.min(2.4, chasePinch.zoom * (chasePinch.d / Math.max(20, d))));
+  } else if (chaseDrag) {
+    const k = (Math.PI * 1.4) / Math.max(400, viewW);
+    chase.yaw = chaseDrag.yaw + (e.clientX - chaseDrag.x) * k;
+    chase.pitch = Math.max(-22 * DEG, Math.min(50 * DEG, chaseDrag.pitch + (e.clientY - chaseDrag.y) * k * 0.6));
+  }
+});
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(type, (e) => {
+    const pe = e as PointerEvent;
+    if (!chasePointers.delete(pe.pointerId)) return;
+    chasePinch = null;
+    chaseDrag = null;
+    if (chasePointers.size === 1) {
+      const [p] = [...chasePointers.values()];
+      chaseDrag = { x: p.x, y: p.y, yaw: chase.yaw, pitch: chase.pitch };
+    }
+  });
+}
+
+function drawHelp(which: 'overhead' | 'fpv' | 'tpv' = 'overhead'): void {
+  const lines = which === 'fpv'
+    ? ['← → / A D  steer', '↑ / W  forward   ↓ / S  reverse', 'Space  handbrake   R  restart', 'Q E / drag  look   C  view']
+    : which === 'tpv'
+    ? ['← → / A D  steer', '↑ / W  forward   ↓ / S  reverse', 'Space  handbrake   R  restart', 'Drag  swing   + −  zoom   0  reset', 'C  view']
     : [
         '← → / A D  steer',
         '↑ / W  forward   ↓ / S  reverse',

@@ -6,7 +6,7 @@ leaderboard is a small PHP + MySQL API.
 
 **Play it: <https://hgv1yardmaster.online>**
 
-> **Status: version 1.4.** 15 levels (5 with a trailer pick-up), a first-person view, a Daily Yard, night/rain, Pro-view
+> **Status: version 1.4.** 20 levels (5 with a trailer pick-up), first- and third-person 3D views, a Daily Yard, night/rain, Pro-view
 > mirrors, touch and gamepad controls, synthesised sound, share card, and an
 > online leaderboard with verified replays. See [Deploying](#deploying),
 > [Leaderboard](#leaderboard-serverapi) and [Version 2 ideas](#version-2-ideas). The full
@@ -33,10 +33,12 @@ npm run preview    # serve dist/ locally
 | Esc | Pause |
 | `` ` `` or F3 | Debug overlay |
 | V | Pro view mirrors on/off (overhead view) |
-| C | Switch between overhead and first person |
+| C | Next view: overhead → first person → third person |
 | Q / E, or drag the view | Look left / right (first person) |
+| Drag the view | Swing the camera round and up or down (third person) |
+| 0 | Put the third-person camera back to its default spot |
 | M | Sound on/off |
-| + / − or mouse wheel | Zoom |
+| + / − or mouse wheel | Zoom (overhead and third person) |
 
 ### Touch (phones and tablets, landscape)
 
@@ -205,19 +207,45 @@ on its landing legs, with an orange cross over the kingpin.
   every level) and the coupling (`pickup.driveOut`). It also checks the
   trailer is left within the coupling angle.
 
-## First person view (`src/render3d/`)
+## First and third person views (`src/render3d/`)
 
-After **Play** (or **Daily Yard**) the player picks **Overhead View** or
-**First Person**. The choice is remembered.
+After **Play** (or **Daily Yard**) the player picks **Overhead View**,
+**First Person** or **Third Person**. The choice is remembered.
 
 - **One view per run:** switching mid-level (pause menu) restarts the run,
   so nobody can line up overhead and switch to first person just before the
   handbrake. **C** switches freely on the briefing card and before the truck
   has moved; after that it tells you to use the pause menu.
-- **Leaderboard:** first-person runs show **(FP)** next to the name (and in
-  the replay bar and the admin page), and each driver's best first-person
-  run is kept alongside their best overhead run. The game tags the run's
-  replay with `view: "fpv"`; the server stores it in `ym_scores.fp`.
+- **Leaderboard:** first-person runs show **(FP)** and third-person runs
+  **(3P)** next to the name (and in the replay bar and the admin page). Each
+  driver's best run in each view is kept separately. The game tags the run's
+  replay with `view: "fpv"` or `view: "tpv"`; the server stores the view in
+  `ym_scores.fp` (0 overhead, 1 first person, 2 third person).
+
+### Third person
+
+A chase camera high above and ahead of the cab, off to the driver's side,
+looking back along the trailer: when reversing, the bay is in the middle of
+the view. It follows the trailer's heading, smoothed, so a change of steering
+doesn't swing the picture round (with no trailer coupled, it follows the
+tractor). The overhead view's HUD, stats, bay guide and tips are drawn on
+top; there are no mirrors.
+
+- **Moving it:** drag to swing round the rig and tilt up or down; mouse
+  wheel, + / − or a two-finger pinch to zoom; **0** or a double-tap puts it
+  back. Switching view or restarting also resets it.
+- **Upright phones** stand the camera further back, so the whole rig fits.
+
+### The showcase
+
+Wherever WebGL 2 is there, whatever view the player chose, the briefing card
+and the delivery note have the level's vehicle behind them in 3D: the camera
+sweeps slowly from one side of the cab to the other (not a full circle, which
+would go through the dock building once the trailer's on the bay). The
+backdrop is lighter there, and on wide screens the briefing card moves to the
+left to leave room for the truck.
+
+### First person
 
 - **Driver's seat:** right-hand drive, eye about 2.5 m up, 0.55 m right of
   the cab's centre line. You see the dashboard, pillars and door tops, and a
@@ -351,10 +379,11 @@ scanner), on MySQL 5.7+/8 or MariaDB.
 
 - **Boards:** each level and the Daily Yard, **This week** (resets Monday
   00:00 UK time) and **All time**, plus an **Overall** board for drivers who
-  have finished every yard (all 15). Ranking: stars, then total time with penalties,
-  then fewest shunts. Each driver keeps two entries per board: their best
-  **overhead** run and their best **first-person** run (marked **(FP)**). On
-  the Overall board the two views are added up separately, and a driver
+  have finished every yard (all 20). Ranking: stars, then total time with penalties,
+  then fewest shunts. Each driver keeps up to three entries per board: their best
+  **overhead** run, their best **first-person** run (marked **(FP)**) and
+  their best **third-person** run (marked **(3P)**). On
+  the Overall board the views are added up separately, and a driver
   appears in a view once they've finished every yard in it.
 - **Players:** a display name only, chosen the first time they post; after
   that runs post automatically. The game stores a random player id in the
@@ -541,8 +570,9 @@ src/config/vehicle.ts vehicle tuning constants
 src/config/theme.ts   reads theme.css variables for the canvas
 src/core/             maths helpers, keyboard, touch and gamepad input
 src/physics/          artic kinematics, oriented boxes, SAT collision
-src/render3d/         first-person 3D view: WebGL core (gl.ts), matrices,
-                      the yard/rig/mirrors scene (first-person.ts), .glb
+src/render3d/         first- and third-person 3D views and the showcase:
+                      WebGL core (gl.ts), matrices, the yard/rig/mirrors
+                      scene and cameras (first-person.ts), .glb
                       reader (gltf.ts), the rig models (vehicle-models.ts)
 src/assets/models/    tractor, rigid, trailer, fridge and lowloader .glb files (exported from art/)
 art/                  Blender build scripts, .blend files and previews

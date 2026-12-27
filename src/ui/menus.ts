@@ -1,6 +1,6 @@
 /** Title, level select and briefing screens. */
 import { BRAND, brandLogo, type LogoVariant } from '../config/brand.ts';
-import type { SaveData, View } from '../game/storage.ts';
+import { nextView, VIEW_NAMES, type SaveData, type View } from '../game/storage.ts';
 import type { YardLayout } from '../game/yard.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -37,6 +37,7 @@ export function initMenus(cb: MenuCallbacks): void {
   $('btn-sound').addEventListener('click', cb.onToggleSound);
   $('view-overhead').addEventListener('click', () => cb.onPickView('overhead'));
   $('view-fpv').addEventListener('click', () => cb.onPickView('fpv'));
+  $('view-tpv').addEventListener('click', () => cb.onPickView('tpv'));
   $('view-back').addEventListener('click', cb.onViewBack);
   $('pause-view').addEventListener('click', cb.onToggleView);
   $('pause-sound').addEventListener('click', cb.onToggleSound);
@@ -66,24 +67,29 @@ export function setControlsNote(touch: boolean): void {
     : '← → steer · ↑ forward · ↓ reverse · Space handbrake · C view · V mirrors · M sound · Esc pause';
 }
 
-/** Overhead / First person choice, shown after Play or Daily Yard. */
+/** Overhead / First person / Third person choice, shown after Play or Daily Yard. */
 export function showViewPick(current: View, fpvSupported: boolean): void {
   hideMenus();
-  const fpv = $<HTMLButtonElement>('view-fpv');
-  const over = $<HTMLButtonElement>('view-overhead');
-  fpv.disabled = !fpvSupported;
-  fpv.classList.toggle('chosen', current === 'fpv' && fpvSupported);
-  over.classList.toggle('chosen', current === 'overhead' || !fpvSupported);
+  const pick = fpvSupported ? current : 'overhead';
+  const buttons: Record<View, HTMLButtonElement> = {
+    overhead: $<HTMLButtonElement>('view-overhead'),
+    fpv: $<HTMLButtonElement>('view-fpv'),
+    tpv: $<HTMLButtonElement>('view-tpv'),
+  };
+  for (const [v, b] of Object.entries(buttons) as [View, HTMLButtonElement][]) {
+    b.disabled = v !== 'overhead' && !fpvSupported;
+    b.classList.toggle('chosen', v === pick);
+  }
   const note = $('view-note');
   note.classList.toggle('hidden', fpvSupported);
-  note.textContent = fpvSupported ? '' : "First person needs WebGL 2, which this browser or device doesn't support.";
+  note.textContent = fpvSupported ? '' : "First and third person need WebGL 2, which this browser or device doesn't support.";
   viewPickEl.classList.remove('hidden');
-  (current === 'fpv' && fpvSupported ? fpv : over).focus();
+  buttons[pick].focus();
 }
 
 export function setViewLabel(view: View, fpvSupported: boolean): void {
   const b = $<HTMLButtonElement>('pause-view');
-  b.textContent = view === 'fpv' ? 'Overhead view (restarts)' : 'First person (restarts)';
+  b.textContent = `${VIEW_NAMES[nextView(view)]} (restarts)`;
   b.classList.toggle('hidden', !fpvSupported);
 }
 

@@ -488,10 +488,10 @@ html, body {
 }
 
 /* ---- View picker (Overhead / First person) ---- */
-.viewpick-panel { margin: auto; width: min(720px, 100%); display: flex; flex-direction: column; gap: 16px; align-items: center; text-align: center; }
+.viewpick-panel { margin: auto; width: min(960px, 100%); display: flex; flex-direction: column; gap: 16px; align-items: center; text-align: center; }
 .viewpick-panel h2 { margin: 0; font: 900 clamp(22px, 4vw, 30px) var(--ui-font-display); text-transform: uppercase; letter-spacing: 0.02em; }
-.view-options { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; width: 100%; }
-@media (max-width: 520px) { .view-options { grid-template-columns: 1fr; } }
+.view-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; width: 100%; }
+@media (max-width: 620px) { .view-options { grid-template-columns: 1fr; } }
 .view-btn {
   display: flex;
   flex-direction: column;
@@ -556,3 +556,18 @@ html, body {
 .homescreen-card ol { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 8px; line-height: 1.45; }
 .homescreen-card p { margin: 0; color: var(--ui-text-muted); line-height: 1.45; font-size: 15px; }
 .share-glyph { display: inline-block; width: 1.1em; height: 1.25em; vertical-align: -0.2em; }
+
+/* The vehicle turning slowly behind the briefing card and the delivery note:
+   a lighter backdrop so it shows, and the briefing card to one side. */
+body.showcase #briefing,
+body.showcase #results { background: linear-gradient(90deg, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0.12) 70%); }
+@media (min-width: 820px) {
+  body.showcase #briefing { justify-content: flex-start; padding-left: max(24px, 5vw); }
+}
+
+/* A phone on its side: three short buttons in a row. */
+@media (max-height: 500px) {
+  .view-btn { padding: 10px 10px; gap: 4px; }
+  .view-icon { width: 80px; height: 60px; }
+  .view-desc { font-size: 13px; }
+}

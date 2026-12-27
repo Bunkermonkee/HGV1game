@@ -7,12 +7,13 @@ export interface LevelRecord {
   bestShunts: number;
 }
 
-export type View = 'overhead' | 'fpv';
+/** Overhead, first person (the driver's seat) or third person (a chase camera). */
+export type View = 'overhead' | 'fpv' | 'tpv';
 
 export interface Settings {
   proView: boolean;
   sound: boolean;
-  /** Overhead or first-person (driver's seat) view. */
+  /** Overhead, first-person (driver's seat) or third-person (chase camera) view. */
   view: View;
 }
 
@@ -116,4 +117,12 @@ export function savePlayer(p: Player): void {
   const save = loadSave();
   save.player = p;
   writeSave(save);
+}
+
+/** What each view is called on screen. */
+export const VIEW_NAMES: Record<View, string> = { overhead: 'Overhead view', fpv: 'First person', tpv: 'Third person' };
+
+/** The view after `v` when C (or the pause menu's button) cycles through them. */
+export function nextView(v: View): View {
+  return v === 'overhead' ? 'fpv' : v === 'fpv' ? 'tpv' : 'overhead';
 }

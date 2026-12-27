@@ -92,6 +92,7 @@ function ym_replay_action(): void // never returns: always ends the request
         'shunts' => (int) $r['shunts'],
         'contacts' => (int) $r['contacts'],
         'fp' => (int) $r['fp'] === 1,
+        'tp' => (int) $r['fp'] === 2,
         'replay' => json_decode($r['replay'], true),
     ]);
 }
@@ -171,8 +172,10 @@ function ym_submit(): void // never returns: always ends the request
            ->execute([$player, $name, $now, $now]);
     }
 
-    // Driven in first person? The game tags the replay; the board shows an (FP) badge.
-    $fp = ($replay['view'] ?? null) === 'fpv' ? 1 : 0;
+    // Which view? The game tags the replay; the board shows an (FP) or (3P) badge.
+    // The fp column holds 0 overhead, 1 first person, 2 third person.
+    $view = $replay['view'] ?? null;
+    $fp = $view === 'fpv' ? 1 : ($view === 'tpv' ? 2 : 0);
 
     // Keep the better of this run and any earlier one this week, in the same view.
     $week = ym_week();

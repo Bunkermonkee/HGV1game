@@ -20,6 +20,8 @@ export interface BoardEntry {
   contacts: number;
   /** Driven in the first-person view (overall board: every yard was). */
   fp?: boolean;
+  /** Driven in the third-person view (overall board: every yard was). */
+  tp?: boolean;
   /** Score id, for watching the replay (0 on the overall board). */
   id: number;
   you: boolean;
@@ -63,6 +65,7 @@ export interface StoredReplay {
   shunts: number;
   contacts: number;
   fp?: boolean;
+  tp?: boolean;
   replay: ReplayData;
 }
 
