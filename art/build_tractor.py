@@ -2,8 +2,8 @@
 Builds the Yard Master tractor unit in Blender, saves art/tractor.blend and
 exports public/models/tractor.glb.
 
-Run it from the project folder, either inside Blender (Scripting tab → open
-this file → Run Script) or headless:
+Run it either inside Blender (Scripting tab → Open → art/build_tractor.py →
+Run Script; it replaces whatever is in the scene) or headless:
 
     blender --background --python art/build_tractor.py
     blender --background --python art/build_tractor.py -- --render out/   # also render previews
@@ -12,19 +12,36 @@ Every size comes from src/config/vehicle.ts (TRACTOR) and the eye/mirror
 positions in src/render3d/first-person.ts, so the model sits exactly where
 the game's physics thinks the truck is.
 
-Conventions: metres; origin = centre of the rear axle at ground level; the
-truck faces +X; Z up; +Y is the nearside (left), -Y the offside (driver's
-side, right-hand drive). The glTF export turns this into the game's frame
-(+X forwards, +Y up, +Z right).
+Origin = centre of the rear axle at ground level; the truck faces +X; Z up;
++Y is the nearside (left), -Y the offside (driver's side, right-hand drive).
 """
 
 import math
 import os
 import sys
 
-import bpy  # before bmesh: outside Blender, bmesh only loads once bpy has
-import bmesh
-from mathutils import Matrix, Vector
+import bpy
+
+
+def _art_dir():
+    """This folder, whether run headless or from Blender's text editor."""
+    places = [os.path.dirname(os.path.abspath(__file__))] if '__file__' in globals() else []
+    places += [os.path.dirname(bpy.path.abspath(t.filepath)) for t in bpy.data.texts if t.filepath]
+    places.append(os.path.join(os.getcwd(), 'art'))
+    for d in places:
+        if os.path.exists(os.path.join(d, 'ym_blender.py')):
+            return d
+    raise RuntimeError("Can't find ym_blender.py: open this script from the project's art folder")
+
+
+sys.path.insert(0, _art_dir())
+
+import bmesh  # noqa: E402
+from mathutils import Vector  # noqa: E402
+from ym_blender import (  # noqa: E402
+    DECK, add_bevel, box, box_bm, boolean_cut, collection, cylinder_bm, export, finish,
+    material, new_object, preview_stage, prism, prism_bm, reset_scene, set_origin, smooth_by_angle, srgb,
+)
 
 # ---- Sizes (src/config/vehicle.ts TRACTOR) ------------------------------------
 
@@ -42,7 +59,6 @@ MIRROR_REACH = 0.32
 CAB_FRONT = WHEELBASE + FRONT_OVERHANG  # 5.25
 CAB_REAR = CAB_FRONT - CAB_LENGTH  # 2.90
 HW = WIDTH / 2
-DECK = 1.3  # trailer floor / fifth-wheel top
 CAB_FLOOR = 1.05
 CAB_TOP = 3.78
 ROOF_TOP = 4.0  # roof fairing meets the trailer's 4.0 m roof line
@@ -54,47 +70,7 @@ MIRROR_X = CAB_FRONT - 0.45
 MIRROR_Y = HW + MIRROR_REACH
 MIRROR_Z = 2.35
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BLEND_PATH = os.path.join(ROOT, 'art', 'tractor.blend')
-GLB_PATH = os.path.join(ROOT, 'public', 'models', 'tractor.glb')
-
-
-# ---- Helpers ------------------------------------------------------------------
-
-
-def reset_scene():
-    # Start from an empty scene (without resetting Blender's preferences or add-ons).
-    bpy.ops.wm.read_homefile(use_empty=True)
-    scene = bpy.context.scene
-    scene.unit_settings.system = 'METRIC'
-    scene.unit_settings.scale_length = 1.0
-
-
-MATS = {}
-
-
-def material(name, colour, rough=0.6, metal=0.0, emit=0.0):
-    """Flat-colour material. Light materials get a little emission so the
-    game (and the previews) can see which is which; the game drives the
-    real brightness from the material name."""
-    m = bpy.data.materials.new(name)
-    m.use_nodes = True
-    bsdf = m.node_tree.nodes['Principled BSDF']
-    bsdf.inputs['Base Color'].default_value = (*colour, 1)
-    bsdf.inputs['Roughness'].default_value = rough
-    bsdf.inputs['Metallic'].default_value = metal
-    if emit:
-        bsdf.inputs['Emission Color'].default_value = (*colour, 1)
-        bsdf.inputs['Emission Strength'].default_value = emit
-    m.diffuse_color = (*colour, 1)
-    MATS[name] = m
-    return m
-
-
-def srgb(hex_):
-    h = hex_.lstrip('#')
-    c = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
-    return tuple(x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c)
+# ---- Materials ------------------------------------------------------------------
 
 
 def make_materials():
@@ -115,147 +91,11 @@ def make_materials():
     material('light_indicator', srgb('#ff8a00'), rough=0.3, emit=0.4)
 
 
-def collection(name):
-    c = bpy.data.collections.new(name)
-    bpy.context.scene.collection.children.link(c)
-    return c
-
-
-def new_object(name, bm, coll, mats):
-    # Outward normals everywhere: booleans need them, and the game culls back faces.
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-    me = bpy.data.meshes.new(name)
-    bm.to_mesh(me)
-    bm.free()
-    for m in mats:
-        me.materials.append(MATS[m])
-    ob = bpy.data.objects.new(name, me)
-    coll.objects.link(ob)
-    return ob
-
-
-def box_bm(bm, x0, x1, y0, y1, z0, z1, mat=0):
-    """Axis-aligned box into an existing bmesh."""
-    vs = [bm.verts.new((x, y, z)) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
-    v = lambda i, j, k: vs[i * 4 + j * 2 + k]
-    faces = [
-        (v(0, 0, 0), v(0, 1, 0), v(0, 1, 1), v(0, 0, 1)),  # -x
-        (v(1, 0, 0), v(1, 0, 1), v(1, 1, 1), v(1, 1, 0)),  # +x
-        (v(0, 0, 0), v(0, 0, 1), v(1, 0, 1), v(1, 0, 0)),  # -y
-        (v(0, 1, 0), v(1, 1, 0), v(1, 1, 1), v(0, 1, 1)),  # +y
-        (v(0, 0, 0), v(1, 0, 0), v(1, 1, 0), v(0, 1, 0)),  # -z
-        (v(0, 0, 1), v(0, 1, 1), v(1, 1, 1), v(1, 0, 1)),  # +z
-    ]
-    for f in faces:
-        bm.faces.new(f).material_index = mat
-
-
-def box(name, coll, x0, x1, y0, y1, z0, z1, mat, bevel=0.0, origin=None):
-    bm = bmesh.new()
-    box_bm(bm, x0, x1, y0, y1, z0, z1)
-    ob = new_object(name, bm, coll, [mat])
-    if bevel:
-        add_bevel(ob, bevel)
-    if origin is not None:
-        set_origin(ob, origin)
-    return ob
-
-
-def prism_bm(bm, profile, y0, y1, mat=0):
-    """Extrude a closed XZ profile (anticlockwise seen from +Y) between y0 and y1."""
-    a = [bm.verts.new((x, y0, z)) for x, z in profile]
-    b = [bm.verts.new((x, y1, z)) for x, z in profile]
-    n = len(profile)
-    bm.faces.new(a).material_index = mat
-    bm.faces.new(list(reversed(b))).material_index = mat
-    for i in range(n):
-        j = (i + 1) % n
-        bm.faces.new((a[i], a[j], b[j], b[i])).material_index = mat
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-
-
-def prism(name, coll, profile, y0, y1, mat, bevel=0.0):
-    bm = bmesh.new()
-    prism_bm(bm, profile, y0, y1)
-    ob = new_object(name, bm, coll, [mat])
-    if bevel:
-        add_bevel(ob, bevel)
-    return ob
-
-
-def cylinder_bm(bm, centre, radius, length, axis='Y', segments=24, mat=0, cap_mat=None):
-    """Cylinder along X, Y or Z into an existing bmesh."""
-    cx, cy, cz = centre
-    ring_a, ring_b = [], []
-    for i in range(segments):
-        t = 2 * math.pi * i / segments
-        u, w = math.cos(t) * radius, math.sin(t) * radius
-        h = length / 2
-        if axis == 'Y':
-            pa, pb = (cx + u, cy - h, cz + w), (cx + u, cy + h, cz + w)
-        elif axis == 'X':
-            pa, pb = (cx - h, cy + u, cz + w), (cx + h, cy + u, cz + w)
-        else:
-            pa, pb = (cx + u, cy + w, cz - h), (cx + u, cy + w, cz + h)
-        ring_a.append(bm.verts.new(pa))
-        ring_b.append(bm.verts.new(pb))
-    cm = mat if cap_mat is None else cap_mat
-    bm.faces.new(ring_a).material_index = cm
-    bm.faces.new(list(reversed(ring_b))).material_index = cm
-    for i in range(segments):
-        j = (i + 1) % segments
-        bm.faces.new((ring_a[i], ring_a[j], ring_b[j], ring_b[i])).material_index = mat
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-
-
-def add_bevel(ob, width, segments=2):
-    mod = ob.modifiers.new('Bevel', 'BEVEL')
-    mod.width = width
-    mod.segments = segments
-    mod.limit_method = 'ANGLE'
-    mod.angle_limit = math.radians(40)
-    mod.harden_normals = False
-    return mod
-
-
-def set_origin(ob, point):
-    """Move the object's origin to `point` without moving the geometry."""
-    p = Vector(point)
-    ob.data.transform(Matrix.Translation(-p))
-    ob.location = p
-
-
-def smooth_by_angle(ob, degrees=35):
-    for poly in ob.data.polygons:
-        poly.use_smooth = True
-    # Edges sharper than the angle keep flat shading.
-    ob.data.set_sharp_from_angle(angle=math.radians(degrees))
-
-
-def boolean_cut(target, cutters):
-    for c in cutters:
-        mod = target.modifiers.new('Cut_' + c.name, 'BOOLEAN')
-        mod.operation = 'DIFFERENCE'
-        mod.solver = 'EXACT'
-        mod.object = c
-        c.hide_render = True
-        c.hide_viewport = True
-        c.display_type = 'WIRE'
-
-
-def apply_modifiers(ob):
-    bpy.context.view_layer.objects.active = ob
-    for ob2 in bpy.context.view_layer.objects:
-        ob2.select_set(False)
-    ob.select_set(True)
-    for mod in list(ob.modifiers):
-        bpy.ops.object.modifier_apply(modifier=mod.name)
-
-
 # ---- The cab ------------------------------------------------------------------
 
 
-def build_cab(coll, cutters):
+def build_cab(coll):
+    cutters = []
     # Side profile: flat front with a slight rake above the bumper line.
     profile = [
         (CAB_REAR, CAB_FLOOR),
@@ -287,7 +127,7 @@ def build_cab(coll, cutters):
         y0, y1 = sorted((s * (HW - 0.2), s * (HW + 0.2)))
         cutters.append(box('cut_side_' + tag, coll, CAB_REAR + 1.12, CAB_FRONT - 0.24, y0, y1, 2.05, 3.30, 'glass'))
     cutters.append(box('cut_rear', coll, CAB_REAR - 0.2, CAB_REAR + 0.2, -0.45, 0.45, 2.75, 3.10, 'glass'))
-    boolean_cut(cab, cutters[-4:])
+    boolean_cut(cab, cutters)
     smooth_by_angle(cab)
 
     # Glass panes sitting in the openings (the game hides them from the driver's seat).
@@ -443,7 +283,7 @@ def build_chassis(coll):
         box_bm(bm, x, x + 0.08, -0.38, 0.38, 0.76, 0.98)
     # Catwalk plate behind the cab.
     box_bm(bm, 1.0, CAB_REAR - 0.05, -0.6, 0.6, 1.02, 1.06)
-    ob = new_object('chassis', bm, coll, ['chassis'])
+    new_object('chassis', bm, coll, ['chassis'])
 
     # Fuel tank on the nearside, battery box and AdBlue on the offside.
     bm = bmesh.new()
@@ -490,7 +330,7 @@ def build_chassis(coll):
         y0, y1 = sorted((s * 0.68, s * 1.34))
         box_bm(bm, -0.62, 0.62, y0, y1, 1.10, 1.15)
         box_bm(bm, -0.70, -0.66, y0, y1, 0.22, 1.15)
-        ob = new_object('mudguard_' + tag, bm, coll, ['cab_trim'])
+        new_object('mudguard_' + tag, bm, coll, ['cab_trim'])
         y0, y1 = sorted((s * 0.80, s * 1.20))
         box('mudflap_front_' + tag, coll, WHEELBASE - 0.64, WHEELBASE - 0.61, y0, y1, 0.30, CAB_FLOOR, 'tyre')
 
@@ -548,112 +388,15 @@ def build_wheels(coll):
 # ---- Export and previews -------------------------------------------------------
 
 
-def finish(cutters):
-    # Apply every modifier so the glTF gets the final shapes, then remove the cutters.
-    for ob in list(bpy.data.objects):
-        if ob.type == 'MESH' and ob.modifiers and not ob.name.startswith('cut_'):
-            apply_modifiers(ob)
-    for ob in list(bpy.data.objects):
-        if ob.name.startswith('cut_'):
-            bpy.data.objects.remove(ob, do_unlink=True)
-    tris = 0
-    for ob in bpy.data.objects:
-        if ob.type == 'MESH':
-            ob.data.calc_loop_triangles()
-            tris += len(ob.data.loop_triangles)
-    print(f'TRIANGLES {tris}')
-    return tris
-
-
-def export():
-    os.makedirs(os.path.dirname(GLB_PATH), exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=BLEND_PATH)
-    bpy.ops.export_scene.gltf(
-        filepath=GLB_PATH,
-        export_format='GLB',
-        export_yup=True,
-        export_apply=True,
-        export_materials='EXPORT',
-        export_cameras=False,
-        export_lights=False,
-        use_selection=False,
-    )
-    print('SAVED', BLEND_PATH)
-    print('EXPORTED', GLB_PATH, os.path.getsize(GLB_PATH), 'bytes')
-
-
 def render_previews(out_dir):
-    os.makedirs(out_dir, exist_ok=True)
-    scene = bpy.context.scene
-    scene.render.engine = 'CYCLES'
-    scene.cycles.device = 'CPU'
-    scene.cycles.samples = 64
-    scene.cycles.use_denoising = True
-    scene.render.resolution_x = 1280
-    scene.render.resolution_y = 800
-    scene.render.film_transparent = False
-    scene.view_settings.view_transform = 'AgX'
-
-    world = bpy.data.worlds.new('Sky')
-    scene.world = world
-    world.use_nodes = True
-    bg = world.node_tree.nodes['Background']
-    bg.inputs['Color'].default_value = (0.62, 0.72, 0.85, 1)
-    bg.inputs['Strength'].default_value = 0.9
-
-    sun = bpy.data.lights.new('Sun', 'SUN')
-    sun.energy = 3.5
-    sun.angle = math.radians(3)
-    sun_ob = bpy.data.objects.new('Sun', sun)
-    scene.collection.objects.link(sun_ob)
-    sun_ob.rotation_euler = (math.radians(50), math.radians(15), math.radians(-40))
-
-    ground_mat = material('preview_ground', srgb('#8c8c88'), rough=0.95)
-    bpy.ops.mesh.primitive_plane_add(size=200, location=(0, 0, 0))
-    ground = bpy.context.active_object
-    ground.data.materials.append(ground_mat)
-    # Bay lines, for scale.
-    line_mat = material('preview_line', srgb('#f0f0ea'), rough=0.8)
-    for y in (-2.3, 2.3):
-        bpy.ops.mesh.primitive_plane_add(size=1, location=(1.5, y, 0.002))
-        ln = bpy.context.active_object
-        ln.scale = (30, 0.1, 1)
-        ln.data.materials.append(line_mat)
-
-    cam_data = bpy.data.cameras.new('Cam')
-    cam = bpy.data.objects.new('Cam', cam_data)
-    scene.collection.objects.link(cam)
-    scene.camera = cam
-
-    def shoot(name, loc, target, lens=None, ortho=None, hide=()):
-        cam.location = loc
-        d = Vector(target) - Vector(loc)
-        cam.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
-        if ortho:
-            cam_data.type = 'ORTHO'
-            cam_data.ortho_scale = ortho
-        else:
-            cam_data.type = 'PERSP'
-            cam_data.lens = lens or 50
-        hidden = [o for o in bpy.data.objects if any(o.name.startswith(h) for h in hide)]
-        for o in hidden:
-            o.hide_render = True
-        scene.render.filepath = os.path.join(out_dir, name + '.png')
-        bpy.ops.render.render(write_still=True)
-        for o in hidden:
-            o.hide_render = False
-        print('RENDERED', scene.render.filepath)
-
+    shoot = preview_stage(out_dir)
     shoot('front-three-quarter', (11.5, -7.5, 3.4), (2.3, 0, 1.6), lens=45)
     shoot('rear-three-quarter', (-7.5, 6.5, 4.2), (1.5, 0, 1.2), lens=40)
     shoot('side', (2.2, -30, 2.0), (2.2, 0, 2.0), ortho=7.6)
     # Driver's seat: the game's eye, 88° horizontal field of view, looking
     # slightly down (pitch -0.1 rad). The glass is hidden, as in the game.
-    cam_data.sensor_fit = 'HORIZONTAL'
-    cam_data.sensor_width = 36
-    lens = 18 / math.tan(math.radians(88) / 2)
     ahead = EYE + Vector((math.cos(-0.1), 0, math.sin(-0.1))) * 10
-    shoot('driver-seat', tuple(EYE), tuple(ahead), lens=lens, hide=('glass_',))
+    shoot('driver-seat', tuple(EYE), tuple(ahead), hfov=88, hide=('glass_',))
 
 
 def main():
@@ -664,13 +407,12 @@ def main():
     make_materials()
     body = collection('Tractor')
     interior = collection('Interior')
-    cutters = []
-    build_cab(body, cutters)
+    build_cab(body)
     build_interior(interior)
     build_chassis(body)
     build_wheels(body)
-    finish(cutters)
-    export()
+    finish()
+    export('tractor')
     if render_dir:
         render_previews(render_dir)
 

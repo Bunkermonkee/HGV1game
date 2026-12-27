@@ -4,3 +4,4 @@ dist/
 .DS_Store
 server/api/config.php
 *.blend1
+__pycache__/
