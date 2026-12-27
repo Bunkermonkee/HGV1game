@@ -3,3 +3,4 @@ dist/
 *.log
 .DS_Store
 server/api/config.php
+*.blend1
